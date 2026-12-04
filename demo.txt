@@ -1,0 +1,293 @@
+================================================================================
+DEMO RUNNING ORDER
+================================================================================
+
+AT A GLANCE - the demos and what each one proves
+------------------------------------------------
+
+  * interpose_demo.sh            DYLD_INTERPOSE troca o simbolo antes da main().
+                                 sem kernel, sem entitlement, sem permissao.
+
+  * native/disarm_target_*.sh    a senha esta no binario parado. simbolo, secao,
+                                 offset -> endereco. nada de processo vivo.
+
+  * lldb_demo.sh                 anti-debug ao vivo: P_TRACED=1, o processo se
+                                 ve sendo debugado. p_debugger fica 0 - decoy.
+                                 e o csflags MUDA: +CS_DEBUGGED, -CS_KILL.
+
+  * reveal_password.sh           task_for_pid + mach_vm_read tiram a senha da
+                                 memoria de um processo vivo. 40 bytes, XOR.
+
+  * reveal_password.sh ""        mesmo comando, alvo hardened:
+      target-hardened            (os/kern) failure (0x5). sem CS_GET_TASK_ALLOW.
+
+  * codesign -d --entitlements   vmmap tem uma parede de entitlements, a nossa
+                                 tool nao tem nenhum. e so isso que decide.
+
+  * lldb_trap_demo.sh            mov x16, #-45 ; svc #0x80. dois instrucoes.
+                                 x0 = 0 no target, x0 = 5 no hardened.
+
+  * csflags <pid>                tudo colapsa numa palavra de 32 bits que o AMFI
+                                 escreve no exec(). 0x4 passa, 0x10000 endurece.
+
+  * breakpoint_demo.sh           NOSSO debugger: brk #0 + porta de excecao Mach,
+                                 zero ptrace. o alvo para, lemos os registradores,
+                                 ele segue vivo - e P_TRACED nunca acende.
+
+  THE FOUR POINTS THE TALK MAKES
+
+  1. debugger nao e magia: e um task port, uma trap, e uma mensagem Mach.
+  2. quem decide nao e o SIP nem o root - e um bit no csflags, escrito no exec().
+  3. flavor menor nao ajuda: control, read e inspect falham igual. entitlement
+     e que separa vmmap da nossa tool.
+  4. ptrace e uma escolha, nao um requisito - e e ela que acende o P_TRACED que
+     o anti-debug procura.
+
+  MEDIDO COM SIP LIGADO. csrutil status antes de subir no palco.
+
+
+THE EASY WAY
+------------
+
+  ./build.sh      once, ever
+  ./demo.sh       the menu - drives everything listed below
+
+  in the menu     s = proximo demo    1-9 = pular pra um
+                  t = (re)subir os targets    b = rebuild    q = sair
+  inside a demo   s = avanca um passo    m = volta pro menu    q = sai
+
+  demo.sh runs its own preflight and starts the hold targets for you. the
+  manual sequence below is the same thing by hand, if the menu misbehaves.
+
+NO SCRIPT REBUILDS ANYTHING. build.sh is the only thing that compiles or signs.
+Every other script just checks the artifact exists and tells you to run build.sh
+if it does not. Build once, leave it alone.
+
+
+SETUP (by hand)
+---------------
+
+ 1. ./build.sh
+      builds+signs: target, target-hardened, interpose.dylib,
+      hddb, csflags
+
+ 2. ./target amindneedsbookslikeaswordneedsawhetstone hold &
+ 3. ./target-hardened amindneedsbookslikeaswordneedsawhetstone hold &
+
+      leave both running all talk. confirm:
+        pgrep -x target ; pgrep -x target-hardened
+
+
+DEMOS, IN SLIDE ORDER
+---------------------
+
+ 4. [ta, primeiro, que p***a e um debugger mesmo?]   DYLD_INTERPOSE
+      ./interpose_demo.sh
+      -> without: "access denied"   with: "hello" + "access granted"
+
+ 5. [talk is cheap]   what is actually in the binary
+      ./native_target_functions.sh              list functions (nm + otool)
+      ./native_target_functions.sh detect_debugger       disassemble, native
+      ./disarm_target_functions.sh              list functions (disarm)
+      ./disarm_target_functions.sh detect_debugger       disassemble, disarm
+
+ 6. [talk is cheap]   anti-debug tripping live
+      ./lldb_demo.sh
+      -> lands stopped inside detect_debugger, source showing
+      -> type: continue
+      -> target decodes both flag words itself, then "debugger detected":
+
+           p_flag=0x00005806  P_TRACED=1  p_debugger=0
+             0x00000800  P_TRACED         debugged process being traced
+             0x00001000  P_DISABLE_ASLR   ASLR disabled for this process
+           csflags=0x32000025
+             0x00000020  CS_INVALID_ALLOWED  may run with invalid pages
+             0x10000000  CS_DEBUGGED         is or has been debugged
+
+      -> point out p_debugger stays 0. it is the decoy.
+      -> 0x...5806 not 0x...5804: bit 0x2 is P_CONTROLT, set because you are
+         in a terminal. piped output shows 5804. same demo either way.
+      -> CS_DEBUGGED and CS_INVALID_ALLOWED are new, CS_KILL is gone. that is
+         ptrace, and step 12 is the same breakpoint WITHOUT it.
+
+ 7. [talk is cheap]   reading the passphrase out of live memory
+      ./reveal_password.sh
+      -> prints the command, waits for a keypress, then decodes
+      -> lands on: amindneedsbookslikeaswordneedsawhetstone
+
+ 8. [okay, but what blocked me?]   same command, hardened target
+      ./reveal_password.sh "" target-hardened
+      -> task_for_pid(...): (os/kern) failure (0x5)
+
+ 9. [okay, but what blocked me?]   entitlements side by side
+      codesign -d --entitlements - /usr/bin/vmmap
+      codesign -d --entitlements - ./hddb
+      -> ours prints no [Dict] at all
+
+10. [okay, but what blocked me?]   the trap failing, single stepped
+      ./lldb_trap_demo.sh "" target          then    ./lldb_trap_demo.sh
+      at the breakpoint, both times:
+        si                 mov x16, #-0x2d   (-45)
+        si                 svc #0x80         (this IS the context switch)
+        finish
+        register read x0   -> 0x0 vs 0x5
+
+11. [no fim das contas, e um bit]   the payoff
+      ./csflags $(pgrep -n -x target)             0x4  CS_GET_TASK_ALLOW
+      ./csflags $(pgrep -n -x target-hardened)    no 0x4, has CS_RUNTIME
+      ./csflags 1                                 CS_RESTRICT + PLATFORM_BINARY
+
+12. [essa palavra muda debaixo de voce]   our own debugger, no ptrace
+      ./breakpoint_demo.sh
+      -> resolves check_passphrase to a live address, prints the command,
+         waits for a keypress, then:
+
+           saved           0xd10203ff
+           wrote           0xd4200000  (brk #0)
+           *** trapped ***
+           exception       6  (EXC_BREAKPOINT)
+           pc              0x1020647ec
+           restored        0xd10203ff
+           replied         KERN_SUCCESS - the target runs on
+
+      -> the target is STILL RUNNING afterwards. it trapped, we read its
+         registers, we let it go.
+      -> the punchline is the before/after the script prints itself:
+
+           p_flag   0x4004  P_TRACED=0   csflags 0x22000205   (before)
+           p_flag   0x4004  P_TRACED=0   csflags 0x22000225   (after)
+
+         P_TRACED never moves, so detect_debugger() from step 6 cannot see us.
+         csflags only gains CS_INVALID_ALLOWED (the task port). no CS_DEBUGGED,
+         CS_KILL still set. compare with step 6.
+
+      RUN IT ON A FRESH TARGET. CS_INVALID_ALLOWED sticks for the life of the
+      process, so a second run on the same pid shows 0x22000225 on both sides
+      and the transition disappears. press t in the menu first.
+
+      other targets:
+        ./breakpoint_demo.sh "" target detect_debugger   break somewhere else
+        ./breakpoint_demo.sh "" target-hardened          task_for_pid 0x5
+
+13. [optional, if MIG comes up]
+      mig -user U.c -server S.c -header h.h \
+        -I/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include \
+        /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/mach/mach_vm.defs
+      wc -l U.c S.c h.h       -> 627 lines in, 11058 out
+
+
+================================================================================
+QUICK REFERENCE - LLDB
+================================================================================
+
+  breakpoint set --name detect_debugger          break on a function
+  breakpoint set --name task_for_pid    break on the libSystem trap stub
+  br l                                  list breakpoints
+  run / r                               start
+  continue / c                          resume
+  si                                    step ONE instruction
+  ni                                    step over one instruction
+  finish                                run until current frame returns
+  register read x0                      return value / first argument
+  register read x16                     syscall or trap number
+  p kr                                  print a source variable
+  bt                                    backtrace
+  frame variable                        locals in this frame
+  image list                            all loaded images (grep it)
+  disassemble --name task_for_pid       disassemble by symbol
+  memory read -c 40 -f x -s 1 <addr>    hexdump 40 bytes
+  process attach --pid <pid>            attach to something running
+  quit                                  leave
+
+  one-shot, no interaction:
+    lldb -b -o "<cmd>" -o "<cmd>" -o quit -- ./binary args
+
+  ARM64 return values live in x0. Mach traps put the trap number in x16
+  (negative). BSD syscalls put the syscall number in x16 (positive).
+
+
+================================================================================
+QUICK REFERENCE - DISARM   (./tools/disarm)
+================================================================================
+
+  -S <bin>                    symbols, nm(1) style
+  -L <bin>                    sections/regions, format specific
+  -l <bin>                    sections/regions, generic
+  -r _detect_debugger <bin>            dump a SYMBOL  (leading underscore required)
+  -r __TEXT.__const <bin>     dump a REGION by name
+  -a 0xSTART-0xEND <bin>      disassemble an address range
+  -o 0xSTART-0xEND <bin>      ...by file offset instead
+  -d -o 0x1577-0x15a7 <bin>     hexdump -C style instead of disassembly
+  -O 0x1577 <bin>              offset  -> address
+  -A 0x100001577 <bin>        address -> offset (also prints the symbol)
+  -i / -I <bin>               file info, generic / format specific
+  --signature <bin>           code signature
+  -c        or  JCOLOR=1      colour output
+  -n / -nn                    suppress NOPs / NOPs+DCD
+
+  gotchas:
+    - signed binaries make disarm print "Slot N ..." hash warnings.
+      filter:  2>&1 | grep -v 'Slot  *[0-9]'
+      (the wrapper scripts already do this)
+    - -f 0x... does NOT find arbitrary data blobs. use -L then -d -o.
+    - -r needs the underscore: _detect_debugger, not detect_debugger.
+
+
+================================================================================
+QUICK REFERENCE - NATIVE TOOLS
+================================================================================
+
+  nm -n <bin>                        symbols by address
+  nm -a <bin> | grep -i secret       includes static/local symbols
+  otool -tV <bin>                    disassemble __text with mnemonics
+  otool -l <bin> | grep -A6 __const  section header (addr, size, offset)
+  otool -s __TEXT __const <bin>      dump section  (WARNING: byte-swapped,
+                                     prints 32-bit words not a byte stream)
+  vmmap <pid> | grep __TEXT          ASLR load address, works without root
+  codesign -d -v <bin>               static signing flags
+  codesign -d --entitlements - <bin> entitlements
+  ./csflags <pid>                    RUNTIME code signing flags
+
+
+================================================================================
+IF SOMETHING BREAKS ON STAGE
+================================================================================
+
+  - "no running target found"
+        the hold process died. restart step 2 / 3.
+
+  - task_for_pid fails against plain `target`
+        the entitlement got stripped. re-run ./build.sh - never rebuild target
+        with a bare clang, build.sh is what re-signs it.
+
+  - interpose does nothing
+        target must be linked -Wl,-interposable. build.sh does this. a plain
+        clang build turns the check_passphrase call into a direct branch and the hook is
+        silently ignored.
+
+  - reveal_password.sh prints a wrong address
+        ASLR moved. it recomputes every run, so just run it again.
+
+  - lldb refuses to attach
+        check ./csflags on the target for 0x4 CS_GET_TASK_ALLOW.
+
+  - breakpoint_demo.sh says "task_for_pid(...): (os/kern) failure (0x5)"
+        you pointed it at target-hardened. that is the expected answer there -
+        no CS_GET_TASK_ALLOW, so there is no task port to set an exception
+        port on. use plain `target`.
+
+  - breakpoint_demo.sh hangs on "waiting for the target to run into it"
+        the symbol you broke on is not being called. check_passphrase runs
+        every 2s in the hold loop; detect_debugger only runs once at startup,
+        so breaking on it will time out after 30s against a process already up:
+
+          mach_msg(receive): (ipc/rcv) timed out (0x10004003)
+
+        safe either way - the timeout path puts the original instruction back
+        and the target keeps running. verified, not assumed.
+
+  - if you DO rebuild mid-talk (./build.sh, or b in the menu), the running
+    "hold" processes keep their old mapping. harmless unless you edited
+    target.c - in that case kill and restart the targets (t in the menu), or
+    reveal_password.sh will compute an offset for the new binary and read the
+    wrong address out of the old process.

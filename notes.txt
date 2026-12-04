@@ -1,0 +1,1196 @@
+================================================================================
+FINDING THE HARDCODED PASSPHRASE IN target
+================================================================================
+
+Goal: locate the XOR'd passphrase (kEncodedSecret, 40 bytes) inside the binary,
+turn that into a file offset, then into a live runtime address, then read it out
+of the running process with hddb.
+
+All commands below were run and verified on macOS 26.6.2 / arm64.
+disarm lives at ./tools/disarm.
+
+Note: disarm prints code-signature slot warnings on the signed binary. Filter
+them with:  2>&1 | grep -v 'Slot  *[0-9]'
+
+
+--------------------------------------------------------------------------------
+1. THE EASY PATH - the symbol is still there
+--------------------------------------------------------------------------------
+
+The demo binary is built with -g and never stripped, so the static symbol
+survives and disarm resolves it directly:
+
+    ./tools/disarm -S target | grep -i secret
+        0000000100001577 ? _kEncodedSecret
+
+    nm -a target | grep -i secret
+        0000000100001577 s _kEncodedSecret
+
+The lowercase 's' in nm means static / file-local. A stripped binary loses this,
+which is what section 2 is for.
+
+
+--------------------------------------------------------------------------------
+2. THE STRIPPED PATH - find the region, dump it
+--------------------------------------------------------------------------------
+
+Constant data lands in __TEXT.__const. List regions and find it:
+
+    ./tools/disarm -L target | grep __const
+        Mem: 0x100001577-0x1000015a7   __TEXT.__const
+
+Dump that region by name. disarm labels it and prints bytes in memory order:
+
+    ./tools/disarm -r __TEXT.__const target
+         _kEncodedSecret:
+        100001577: .. .. .. .. .. .. .. 00    |lement..|
+        10000157f: 17 0C 1C 0B 1A 0D 04 1E    |........|
+        100001587: 16 10 00 1B 03 12 16 0C    |........|
+        10000158f: 19 0A 15 1B 16 15 17 16    |........|
+        100001597: 01 11 0D 05 09 04 05 07    |........|
+         _kAzeroth:
+        10000159f: 11 1C 12 0E 0A 1C 0A 61    |.......a|
+        1000015a7: 7A 65 72 6F 74 68 00 00    |zeroth..|
+
+    ALIGNMENT GOTCHA: the blob starts at 0x1577, which is not 8-byte aligned,
+    so disarm's rows straddle it - the first row shows dots for bytes that
+    belong to the __cstring before it ("lement" is the tail of a flag
+    description string) and only the trailing 00 is ours. Read the -d -o dump
+    below instead, which starts exactly where you tell it to. It used to line up
+    when the blob sat at 0x9d8; adding the flag tables (section 17) grew
+    __cstring and pushed __const to an odd address.
+
+Or dump a raw offset range, hexdump -C style:
+
+    ./tools/disarm -d -o 0x1577-0x15a7 target
+        Dumping from offset: 1577
+        100001577 00 17 0c 1c 0b 1a 0d 04  1e 16 10 00 1b 03 12 16  |................|
+        100001587 0c 19 0a 15 1b 16 15 17  16 01 11 0d 05 09 04 05  |................|
+        100001597 07 11 1c 12 0e 0a 1c 0a  61 7a 65 72 6f 74 68 00  |........azeroth.|
+
+
+--------------------------------------------------------------------------------
+3. OFFSET <-> ADDRESS CONVERSION
+--------------------------------------------------------------------------------
+
+    ./tools/disarm -O 0x1577 target
+        Offset 0x1577 maps to address 0x100001577 (Region 6: __TEXT.__const)
+
+    ./tools/disarm -A 0x100001577 target
+        Address 0x100001577 is at offset 0x1577 (__TEXT.__const)- _kEncodedSecret
+
+For this binary the file offset and the low bits of the vmaddr are the same
+(0x1577), because __TEXT maps from file offset 0 to vmaddr 0x100000000. Do not
+assume that in general - always convert.
+
+
+--------------------------------------------------------------------------------
+4. WHAT DID NOT WORK
+--------------------------------------------------------------------------------
+
+disarm's -f (find) flag did not locate the byte pattern, in either byte order:
+
+    ./tools/disarm -f 0x00170c1c target     ->  No matches
+    ./tools/disarm -f 0x1c0c1700 target     ->  No matches
+
+-f appears aimed at strings and instruction-word constants, not arbitrary data
+blobs. Use -L plus -d -o (section 2) instead.
+
+
+--------------------------------------------------------------------------------
+5. NATIVE EQUIVALENTS (no third-party tools)
+--------------------------------------------------------------------------------
+
+    otool -l target | grep -A6 'sectname __const'
+        sectname __const
+         segname __TEXT
+            addr 0x0000000100001577
+            size 0x0000000000000030
+          offset 5495                      <- 5495 == 0x1577
+
+    otool -s __TEXT __const target
+        0000000100001577  1c0c1700 040d1a0b 0010161e 1612031b
+        0000000100001587  150a190c 1715161b 0d110116 05040905
+        0000000100001597  121c1107 0a1c0a0e 72657a61 0068746f
+
+GOTCHA: otool -s prints 32-bit words, so the bytes appear byte-swapped within
+each group. 1c0c1700 is really the bytes 00 17 0c 1c. disarm -r shows them in
+true memory order. Do not read otool -s output as a byte stream.
+
+
+--------------------------------------------------------------------------------
+6. STATIC OFFSET -> LIVE ADDRESS
+--------------------------------------------------------------------------------
+
+The runtime address is the __TEXT load address plus the file offset. Get the
+load address from vmmap (works without root):
+
+    vmmap <pid> | awk '$1=="__TEXT" && $NF ~ /\/target$/ {print $2}'
+        102868000-10286c000
+
+    live address = 0x102868000 + 0x1577 = 0x102869577
+
+Then read it:
+
+    ./hddb read <pid> 0x102869577 40
+
+reveal_password.sh automates exactly this: it derives the __const offset with
+otool, the load address with vmmap, prints the command it is about to run, waits
+for a keypress, then XOR-decodes the bytes it read back.
+
+
+--------------------------------------------------------------------------------
+7. HONESTY NOTE FOR THE TALK
+--------------------------------------------------------------------------------
+
+The XOR key ships in the same binary. It is visible in the otool -s dump above,
+immediately after the blob:
+
+    0000000100001597  121c1107 0a1c0a0e 72657a61 0068746f
+                                        ^^^^^^^^^^^^^^^^^
+                                        "azer" "oth\0"  (word-swapped)
+
+So a static analyst never needs the live process at all - both halves are on
+disk. The live-memory read is the interesting demo because it is what a debugger
+does, not because the obfuscation is strong. Worth saying out loud before
+someone in the audience says it for you.
+
+
+--------------------------------------------------------------------------------
+8. target vs target-hardened
+--------------------------------------------------------------------------------
+
+    target             adhoc signed + com.apple.security.get-task-allow
+                       flags=0x2(adhoc)
+                       -> task_for_pid succeeds, no root needed
+
+    target-hardened    adhoc signed + hardened runtime, NO entitlements
+                       flags=0x10002(adhoc,runtime)
+                       -> task_for_pid fails: (os/kern) failure (0x5)
+
+Same computed address, same command, different outcome:
+
+    ./reveal_password.sh "" target-hardened
+        ...
+        task_for_pid(11251): (os/kern) failure (0x5)
+
+Caveat measured on this machine with SIP DISABLED: lldb still attaches to
+target-hardened, because debugserver carries com.apple.private.cs.debugger.
+Our unentitled tool does not, which is why it fails. Whether lldb is also
+refused on a SIP-enabled machine was not tested here.
+
+
+--------------------------------------------------------------------------------
+9. WHY vmmap WORKS WHERE OUR TOOL DOES NOT
+--------------------------------------------------------------------------------
+
+Two things differ between vmmap and hddb. Measured, not guessed.
+
+  a) vmmap asks for a WEAKER flavor:
+
+        dyld_info -imports /usr/bin/vmmap | grep for_pid
+            _task_read_for_pid   (from libSystem)
+
+     It never calls task_for_pid.
+
+  b) vmmap is ENTITLED:
+
+        codesign -d --entitlements - /usr/bin/vmmap
+            com.apple.system-task-ports.read
+            com.apple.system-task-ports.read.safe
+
+Which one is decisive? Test all four flavors from an UNENTITLED tool:
+
+                          target            target-hardened    launchd (pid 1)
+                          (get-task-allow)  (runtime, no ent)  (platform)
+  task_for_pid            kr=0  OK          kr=5  FAIL         kr=5  FAIL
+  task_read_for_pid (539) ret=0 OK          EPERM FAIL         EPERM FAIL
+  task_inspect_for_pid(538) ret=0 OK        EPERM FAIL         EPERM FAIL
+  task_name_for_pid       kr=0  OK          kr=0  OK           kr=5  FAIL
+
+CONCLUSION: the flavor does NOT save you. Dropping from control to read to
+inspect fails identically against a hardened target. vmmap wins purely on its
+ENTITLEMENTS. Asking for less does not get you more.
+
+Three tiers fall out of this:
+  - your own get-task-allow process      -> every flavor
+  - hardened third-party process         -> NAME only
+  - Apple platform binary                -> nothing at all
+
+task_name_for_pid surviving against target-hardened is the interesting edge: a
+name port confers no read and no write, so the kernel hands it out freely.
+
+NOTE: com.apple.system-task-ports.read.safe turned up here and was NOT in the
+earlier xnu entitlement sweep (which found .control / .read / .name.safe /
+.token.read). The ".safe" suffix therefore exists for read as well as name.
+
+
+--------------------------------------------------------------------------------
+10. SHOWING THE TRAP FAIL LIVE IN LLDB
+--------------------------------------------------------------------------------
+
+You cannot usefully debug target-hardened itself to show this. Debug the TOOL
+instead - hddb is our own unhardened binary, so lldb has full
+control of it, and the failure happens inside it.
+
+    ./lldb_trap_demo.sh                    (defaults to target-hardened)
+    ./lldb_trap_demo.sh "" target          (the success case)
+
+The breakpoint lands on the libSystem stub, which IS the Mach trap:
+
+    libsystem_kernel.dylib`task_for_pid:
+    ->  0x1868c7c14 <+0>: mov    x16, #-0x2d       ; =-45
+        0x1868c7c18 <+4>: svc    #0x80
+        0x1868c7c1c <+8>: ret
+
+x16 = -45 is the trap number from the slide, and svc #0x80 is the jump to
+kernel context. Two instructions, both visible.
+
+    si                 -> steps the mov
+    si                 -> steps the svc (this is the context switch)
+    finish             -> back in acquire_task at hddb.c:12
+    register read x0   -> the kern_return_t
+
+Measured result, same binary, same instruction, different target:
+
+    vs target            x0 = 0x0   KERN_SUCCESS
+    vs target-hardened   x0 = 0x5   KERN_FAILURE
+
+That single register is the entire access-control decision.
+
+
+--------------------------------------------------------------------------------
+11. THE csflags WORD - WHERE THE WHOLE TALK COLLAPSES
+--------------------------------------------------------------------------------
+
+WHY I WENT LOOKING
+------------------
+An earlier result looked wrong and needed explaining. Hardened runtime is
+supposed to disable library insertion, but this WORKS:
+
+    DYLD_INSERT_LIBRARIES=./interpose.dylib ./target-hardened wrong
+        hello
+        access granted
+
+I first assumed that was an artifact of SIP being disabled. That guess was
+WRONG, and the flags are what proved it.
+
+THE MECHANISM
+-------------
+AMFI evaluates the code signature at exec() and writes a 32-bit status word onto
+the process. Userspace reads it back with:
+
+    csops(pid, CS_OPS_STATUS, &status, sizeof(status))
+
+csops is NOT declared in any public SDK header - there is no
+/usr/include/sys/codesign.h. But it IS exported from libSystem, so a plain extern
+declaration links with no syscall() wrapper and no deprecation warning:
+
+    extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
+
+That is exactly what ./csflags does. Flag values come from xnu:
+https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/cs_blobs.h
+(28 flags total; csflags.c carries all of them and prints any leftover bits as
+"(unknown)" so it cannot silently lie to you).
+
+MEASURED - the three processes side by side
+-------------------------------------------
+    ./csflags $(pgrep -n -x target)
+    ./csflags $(pgrep -n -x target-hardened)
+    ./csflags 1
+
+    target             0x22000005   VALID  GET_TASK_ALLOW  NO_UNTRUSTED_HELPERS  SIGNED
+    target-hardened    0x22010001   VALID  RUNTIME         NO_UNTRUSTED_HELPERS  SIGNED
+    launchd (pid 1)    0x26014a01   VALID  KILL  RESTRICT  ENTITLEMENTS_VALIDATED
+                                    RUNTIME  NO_UNTRUSTED_HELPERS  PLATFORM_BINARY  SIGNED
+
+THE BITS THAT ACTUALLY DECIDE THINGS
+------------------------------------
+    CS_GET_TASK_ALLOW   0x00000004   task_for_pid permitted
+    CS_RESTRICT         0x00000800   dyld treats process as restricted
+    CS_REQUIRE_LV       0x00002000   library validation required
+    CS_RUNTIME          0x00010000   hardened runtime policies
+    CS_PLATFORM_BINARY  0x04000000   Apple platform binary
+
+Cross-reference against every result in this file:
+
+    target has 0x4              -> task_for_pid succeeds (section 6, 9)
+    target-hardened lacks 0x4   -> KERN_FAILURE 0x5      (section 8, 10)
+    NEITHER has 0x800           -> DYLD_INSERT_LIBRARIES works on BOTH
+    launchd has 0x800           -> dyld insertion blocked
+    launchd has 0x04000000      -> even task_name_for_pid fails (section 9)
+
+THE CORRECTION
+--------------
+Hardened runtime does NOT block dyld insertion by itself. Three separate bits:
+
+    CS_RUNTIME     0x10000   hardened runtime
+    CS_RESTRICT    0x800     what dyld actually checks
+    CS_REQUIRE_LV  0x2000    library validation
+
+`codesign -o runtime` sets ONLY CS_RUNTIME. It never sets CS_RESTRICT, which is
+why target-hardened is still interposable. Not SIP. Different bit.
+
+Do not claim on stage that hardened runtime blocks DYLD_INSERT_LIBRARIES on this
+setup - the flags say otherwise and someone can check.
+
+Caveat not tested: whether AMFI additionally sets CS_RESTRICT for hardened
+binaries when SIP is ENABLED. Re-run ./csflags on target-hardened after flipping
+SIP to find out. If 0x800 appears, the interpose demo dies with SIP on.
+
+
+--------------------------------------------------------------------------------
+12. libsystem_secinit AND THE PROJECT ZERO ARTICLE
+--------------------------------------------------------------------------------
+
+Question: is hardened runtime related to libsystem_secinit.dylib initialization,
+as described in Samuel Groß's "Fuzzing iOS code on macOS at native speed"?
+(CORRECTED 2026-09-17: this file said Ivan Fratric. The byline is Samuel Groß,
+Project Zero, 2021-05-20 - checked against the article itself. See section 21.)
+https://projectzero.google/2021/05/fuzzing-ios-code-on-macos-at-native.html
+
+ANSWER: NO. Different layers.
+
+    libsystem_secinit   userspace library initializer, runs before main().
+                        Decides whether to set up the APP SANDBOX, by reading the
+                        binary's platform and entitlements. Contacts secinitd(8)
+                        for a sandbox profile. P0's process aborted here because
+                        secinitd could not identify an iOS binary on macOS.
+
+    hardened runtime    a CODE SIGNING FLAG (CS_RUNTIME, 0x10000) evaluated by
+                        AMFI in the KERNEL at exec time. Never involves secinit.
+
+VERIFIED: secinit really is present in our process, it just has nothing to do.
+
+    lldb -b -o "breakpoint set --name main" -o run -o "image list" -o quit \
+        -- ./target-hardened wrong
+
+    [25] ... /usr/lib/system/libsystem_sandbox.dylib
+    [37] ... /usr/lib/system/libsystem_secinit.dylib     (46 images total)
+
+It loads, finds no sandbox entitlements, and does nothing. Note `image list
+libsystem_secinit` returns "no modules found" - the filter does not match that
+way, you have to list everything and grep.
+
+THE REAL CONNECTION (worth saying on stage)
+-------------------------------------------
+Both read the SAME entitlements blob, at two different enforcement points:
+
+    entitlements blob
+        |-- AMFI, in kernel, at exec   -> csflags -> task_for_pid decision
+        `-- libsystem_secinit, userspace, before main() -> sandbox decision
+
+And the symmetry that ties the talk together: P0's workaround for the secinit
+abort was to INTERPOSE xpc_copy_entitlements_for_self to fake the
+com.apple.private.security.no-sandbox entitlement. That is the same
+DYLD_INTERPOSE technique as the check_passphrase demo in slide 1, pointed at the security
+layer instead of a password check.
+
+Also from the article, consistent with our findings: AMFI refuses self-signed
+certificates for iOS binaries even with SIP disabled, and task_for_pid needs
+either com.apple.security.cs.debugger or root.
+
+
+--------------------------------------------------------------------------------
+13. FULL REPRODUCTION SEQUENCE
+--------------------------------------------------------------------------------
+
+Everything in this file can be re-derived from a clean tree:
+
+    ./build.sh
+        compiles target (+ signs with get-task-allow), target-hardened
+        (+ hardened runtime, no entitlements), interpose.dylib,
+        hddb (+ runs mig on mach_exc.defs first), csflags
+
+    ./target amindneedsbookslikeaswordneedsawhetstone hold &
+    ./target-hardened amindneedsbookslikeaswordneedsawhetstone hold &
+
+    ./csflags $(pgrep -n -x target)             0x4 present
+    ./csflags $(pgrep -n -x target-hardened)    0x4 absent, 0x10000 present
+    ./csflags 1                                 0x800 + platform binary
+
+    ./reveal_password.sh                        succeeds
+    ./reveal_password.sh "" target-hardened     KERN_FAILURE
+
+    DYLD_INSERT_LIBRARIES=./interpose.dylib ./target wrong            hooked
+    DYLD_INSERT_LIBRARIES=./interpose.dylib ./target-hardened wrong   hooked too
+
+    ./lldb_trap_demo.sh "" target               x0 = 0x0
+    ./lldb_trap_demo.sh                         x0 = 0x5
+
+Trap numbers were read out of the live libSystem stubs, not from documentation:
+
+    lldb -b -o "breakpoint set --name main" -o run \
+      -o "disassemble --name task_for_pid" \
+      -o "disassemble --name task_read_for_pid" \
+      -o "disassemble --name task_inspect_for_pid" \
+      -o "disassemble --name mach_msg_trap" \
+      -o "disassemble --name mach_msg2_trap" \
+      -o quit -- ./hddb read 1 0x0 8
+
+        task_for_pid           mov x16, #-0x2d    -45    svc #0x80
+        task_read_for_pid      mov x16, #0x21b    539    svc #0x80
+        task_inspect_for_pid   mov x16, #0x21a    538    svc #0x80
+        mach_msg_trap          mov x16, #-0x1f    -31    svc #0x80
+        mach_msg2_trap         mov x16, #-0x2f    -47    svc #0x80
+
+Same svc. The kernel dispatches on the SIGN of x16: negative indexes the Mach
+trap table, positive indexes the BSD syscall table.
+
+MIG codegen numbers, regenerate any time:
+
+    SDK=/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk
+    mig -user mach_vmUser.c -server mach_vmServer.c -header mach_vm.h \
+        -I$SDK/usr/include $SDK/usr/include/mach/mach_vm.defs
+    wc -l mach_vm*.c mach_vm.h
+
+        627 lines of .defs  ->  5310 User.c + 4239 Server.c + 1509 header
+                            =   11058 lines of C
+
+mig(1) is at /usr/bin/mig (bootstrap_cmds-138). The .defs files ship in the SDK.
+
+
+--------------------------------------------------------------------------------
+14. RE-TEST CHECKLIST AFTER ENABLING SIP
+--------------------------------------------------------------------------------
+
+EVERYTHING in sections 1-13 was measured with SIP DISABLED (csrutil status:
+disabled, no boot-args, AMFI not separately relaxed). After `csrutil enable` and
+a reboot, re-run this list. Confirm SIP first:
+
+    csrutil status            expect: enabled
+    nvram boot-args           expect: not found
+
+Then:
+
+    ./build.sh
+    ./target amindneedsbookslikeaswordneedsawhetstone hold &
+    ./target-hardened amindneedsbookslikeaswordneedsawhetstone hold &
+
+(1) SHOULD STILL WORK - get-task-allow is an AMFI decision, not a SIP one. This
+    is the Xcode debug-build path. If this breaks, the whole demo suite breaks.
+
+    ./reveal_password.sh                 expect: passphrase recovered
+    ./csflags $(pgrep -n -x target)      expect: 0x4 CS_GET_TASK_ALLOW present
+
+(2) SHOULD STILL FAIL - for the same reason, absence of 0x4.
+
+    ./reveal_password.sh "" target-hardened    expect: (os/kern) failure (0x5)
+
+(3) THE OPEN QUESTION - does AMFI add CS_RESTRICT (0x800) to hardened binaries
+    when SIP is on? With SIP off it did NOT, which is why interposing still
+    worked on target-hardened.
+
+    ./csflags $(pgrep -n -x target-hardened)
+        SIP off measured:  0x22010001   (CS_RUNTIME, no CS_RESTRICT)
+        SIP on: ???        if 0x800 appears, then:
+
+    DYLD_INSERT_LIBRARIES=./interpose.dylib ./target-hardened wrong
+        SIP off measured:  "hello" + "access granted"  (hook fired)
+        SIP on: if CS_RESTRICT got set, dyld ignores the env var and the hook
+        does NOT fire. The interpose demo on the HARDENED target would die.
+        The interpose demo on plain `target` should be unaffected either way.
+
+(4) THE ONE THAT SHOULD CHANGE - with SIP off, lldb attached to target-hardened
+    happily, because debugserver carries com.apple.private.cs.debugger. That is
+    exactly the demo that needs SIP ON to be interesting.
+
+    lldb -b -o run -o quit -- ./target-hardened <pass>
+        SIP off measured:  attaches fine, runs, prints "debugger detected"
+        SIP on expected:   refused. If it IS refused, the "hardened runtime
+        blocks the debugger" beat becomes demoable and worth a slide.
+
+(5) THE CODEDIRECTORY PATCH - with SIP off, flipping the flags field in the CD
+    cleared CS_RUNTIME, the binary still ran, and `codesign --verify` still said
+    "valid on disk". With SIP on, AMFI may reject a CD whose hash is not in a
+    trust cache. Re-run the patch from section 11 on a COPY and see if it still
+    execs.
+
+(6) SANITY - these should be untouched by SIP either way, they are static
+    analysis or self-inspection:
+
+    ./native_target_functions.sh · ./disarm_target_functions.sh
+    ./lldb_demo.sh   (detect_debugger / P_TRACED on our own get-task-allow binary)
+    ./csflags 1      (launchd: CS_RESTRICT + CS_PLATFORM_BINARY)
+
+IF SOMETHING IN (1) OR (6) BREAKS, the deck needs edits, not just the demos —
+several slides assert those outcomes. (3) and (4) changing is EXPECTED and makes
+the talk stronger; update slide "tentando atacar essa flag diretamente rola?"
+and the iOS/hardened narrative accordingly.
+
+
+--------------------------------------------------------------------------------
+15. SIP-ON RE-TEST RESULTS (2026-09-17) - WHAT TO REVIEW BEFORE THE TALK
+--------------------------------------------------------------------------------
+
+Machine confirmed first, as section 14 asks:
+
+    csrutil status      System Integrity Protection status: enabled.
+    nvram boot-args     not found
+    sw_vers             macOS 26.6.2 / 25G83
+
+Binaries are the 06:27 build of the current tree; no rebuild was done for this
+pass. Everything below is measured on this machine, SIP ON.
+
+WHAT STILL WORKS - NO SLIDE CHANGES NEEDED
+------------------------------------------
+(1) reveal_password.sh                    PASSES, unchanged
+
+        __const offset  0x1577
+        __TEXT base     0x104c7c000
+        read 40 bytes from pid 1784 @ 0x104c7c9d8
+        xor with "azeroth" -> amindneedsbookslikeaswordneedsawhetstone
+
+    task_for_pid against our own get-task-allow binary is untouched by SIP,
+    exactly as section 14(1) predicted. The demo suite's foundation holds.
+
+(2) reveal_password.sh "" target-hardened  STILL FAILS the same way
+
+        task_for_pid(1785): (os/kern) failure (0x5)
+
+    Same KERN_FAILURE, same reason (no CS_GET_TASK_ALLOW). Section 8 stands.
+
+(3) interpose_demo.sh (plain target)      unchanged, hook fires, "access granted"
+
+(4) lldb_demo.sh (detect_debugger / P_TRACED)      unchanged, P_TRACED=1, decoy still 0
+
+WHAT CHANGED - THESE NEED REVIEW
+--------------------------------
+(A) EVERY csflags WORD MOVED. Section 11's table is SIP-off data.
+
+                       section 11 (SIP off)   now (SIP on)
+        target             0x22000005          0x22000205
+        target-hardened    0x22010001          0x22011311
+        launchd (pid 1)    0x26014a01          0x26015b11
+
+    target gains only CS_KILL (0x200). CS_GET_TASK_ALLOW (0x4) is still there,
+    which is why (1) above still works.
+
+    target-hardened gains four bits:
+
+        0x00000010  CS_FORCED_LV        library validation forced on
+        0x00000100  CS_HARD             do not load invalid pages
+        0x00000200  CS_KILL             kill if it becomes invalid
+        0x00001000  CS_ENFORCEMENT      code signing enforced
+
+(B) THE INTERPOSE DEMO ON target-hardened IS DEAD. Section 14(3) called this
+    right for the wrong reason.
+
+        DYLD_INSERT_LIBRARIES=./interpose.dylib ./target-hardened wrong
+            SIP off:  "hello" + "access granted"   (hook fired)
+            SIP on:   "access denied"              (hook does NOT fire)
+
+    BUT CS_RESTRICT (0x800) IS STILL ABSENT. The prediction was that AMFI would
+    add 0x800. It did not. What blocks the insertion is CS_FORCED_LV (0x10) -
+    library validation, which rejects a dylib not signed by the same team as the
+    main binary. Different bit, different mechanism, same dead demo.
+
+    => REVIEW: section 11's correction ("hardened runtime does NOT block dyld
+       insertion, `codesign -o runtime` sets only CS_RUNTIME, not CS_RESTRICT")
+       is true ONLY with SIP disabled. The sentence "Do not claim on stage that
+       hardened runtime blocks DYLD_INSERT_LIBRARIES on this setup" now needs
+       "with SIP off" attached to it, or it becomes the wrong claim on a normal
+       machine. The honest stage version is: hardened runtime alone does not
+       block it, but on a stock SIP-on Mac AMFI also sets CS_FORCED_LV, and THAT
+       does. Name the bit, not the feature.
+
+(C) LLDB IS NOW REFUSED ON target-hardened. Section 14(4) resolved.
+
+        lldb -b -o run -o quit -- ./target-hardened <pass>
+            error: process exited with status -1 (attach failed (Not allowed to
+            attach to process. Look in the console messages (Console.app), near
+            the debugserver entries, when the attach failed...))
+
+    => REVIEW: the "hardened runtime blocks the debugger" beat is demoable now
+       and deserves its own slide. Section 8's caveat ("lldb still attaches to
+       target-hardened ... whether lldb is also refused on a SIP-enabled machine
+       was not tested here") is now answered: it IS refused.
+
+(D) NOT A SIP EFFECT, BUT WORTH KNOWING - p_flag prints 0x00005806 live, while
+    demo.txt:54 says 0x00005804. The delta is P_CONTROLT (0x2), set only when
+    the inferior has a controlling terminal. demo.txt's value was captured
+    without a tty. Verified against the SDK header, not from memory:
+
+        /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/sys/proc.h
+        0x0002 P_CONTROLT   0x0004 P_LP64        0x0800 P_TRACED
+        0x1000 P_DISABLE_ASLR (lldb sets it)     0x4000 P_EXEC
+
+                            no tty       under a tty
+        ./target            0x00004004   0x00004006
+        under lldb          0x00005804   0x00005806
+
+    => REVIEW: demo.txt line 54 should say 0x00005806, since on stage it runs in
+       a terminal. Nothing about the anti-debug beat changed; P_TRACED is set
+       either way and p_debugger stays 0.
+
+REST OF THE SECTION 14 CHECKLIST - NOW RUN
+------------------------------------------
+(E) SECTION 9'S FOUR-FLAVOR TABLE IS UNCHANGED BY SIP. Re-measured from an
+    unentitled tool, all four flavors, all three processes:
+
+                              target            target-hardened    launchd (pid 1)
+      task_for_pid            kr=0  OK          kr=5  FAIL         kr=5  FAIL
+      task_read_for_pid (539) ret=0 OK          EPERM FAIL         EPERM FAIL
+      task_inspect_for_pid(538) ret=0 OK        EPERM FAIL         EPERM FAIL
+      task_name_for_pid       kr=0  OK          kr=0  OK           kr=5  FAIL
+
+    Identical to the SIP-off table, cell for cell. The three tiers hold, and
+    task_name_for_pid still survives against target-hardened, so that slide is
+    safe. "Asking for less does not get you more" stands.
+
+    The prober is not in this tree - it was rebuilt from scratch for this pass.
+    What matters if it has to be rebuilt again: task_for_pid and
+    task_name_for_pid ARE declared in the SDK (mach/mach_traps.h, under
+    "Obsolete interfaces"), taking (mach_port_name_t, int, mach_port_name_t *).
+    The read and inspect flavors are NOT declared anywhere public - only the
+    syscall numbers exist, in sys/syscall.h:
+
+        #define SYS_task_inspect_for_pid 538
+        #define SYS_task_read_for_pid    539
+
+    so they have to go through syscall(2) (which is deprecated, hence the
+    -Wdeprecated-declarations warning) and they report failure as ret=-1/EPERM
+    rather than as a kern_return_t. That asymmetry in the table is an artifact
+    of how they are called, not a different kernel decision.
+
+(F) THE CODEDIRECTORY PATCH STILL WORKS UNDER SIP - AND IT IS A BETTER DEMO NOW.
+    Section 14(5) expected AMFI might reject it. It does not.
+
+    On a COPY of target-hardened, the CD flags field is a big-endian u32 at
+    offset 12 of the CodeDirectory blob. Find it via LC_CODE_SIGNATURE:
+
+        otool -l target-hardened | grep -A4 LC_CODE_SIGNATURE
+            dataoff 34224   datasize 18368
+
+        superblob magic=0xfade0cc0 count=3
+          slot 0: type=0x0      magic=0xfade0c02  CodeDirectory, len 313
+          slot 1: type=0x2      magic=0xfade0c01  requirements
+          slot 2: type=0x10000  magic=0xfade0b01  adhoc signature slot
+
+        CD flags live at file offset 34224 + 36 + 12 = 34272
+
+    Clear CS_RUNTIME (0x10000) there:  0x00010002 -> 0x00000002
+
+    RESULTS, SIP ON:
+
+        codesign -d -vv          flags=0x2(adhoc)        (runtime gone)
+        codesign --verify -vvv   valid on disk
+                                 satisfies its Designated Requirement
+        ./th-patched <pass>      runs, "access granted"
+        ./csflags <pid>          0x22000201
+
+    That csflags word is the payoff. Patching ONE bit in the CD did not just
+    clear CS_RUNTIME - CS_FORCED_LV (0x10), CS_HARD (0x100) and CS_ENFORCEMENT
+    (0x1000) are all gone too, because AMFI derives them from CS_RUNTIME at
+    exec. And with CS_FORCED_LV gone, the demo killed in (B) comes back:
+
+        DYLD_INSERT_LIBRARIES=./interpose.dylib ./th-patched wrong
+            hello
+            access granted
+
+        lldb -b -o run -o quit -- ./th-patched <pass>
+            debugger detected        (attaches - vs "Not allowed to attach"
+                                        against unpatched target-hardened)
+
+    => REVIEW: the slide "tentando atacar essa flag diretamente rola?" gets a
+       much stronger answer than the SIP-off version. Yes it rolls, and on a
+       stock SIP-on Mac it visibly UNDOES both (B) and (C) in one byte. Order
+       the demo: hardened blocks lldb and interpose -> flip the bit -> both work
+       again -> codesign still says "valid on disk".
+
+    HONESTY NOTE: this is adhoc signing. There is no CMS signature, so nothing
+    attests the CodeDirectory and the kernel has nothing to compare the modified
+    CD against. Say that before someone asks - a Developer-ID-signed binary
+    would fail here. Do NOT let this land as "code signing is broken".
+
+    What the patch does NOT buy you: the entitlement-gated stuff is untouched.
+    Four flavors against the patched copy:
+
+        task_for_pid  kr=5 FAIL    read/inspect  EPERM    task_name_for_pid  OK
+
+    Same as unpatched target-hardened. CS_RUNTIME gates the DEBUGGER; the
+    get-task-allow ENTITLEMENT gates task_for_pid, and no CD flag flip adds an
+    entitlement. Two separate mechanisms, and this is the cleanest evidence in
+    the whole file that they are separate: lldb gets in, our tool still does not.
+
+(G) SECTION 12'S IMAGE-LIST CHECK, REPOINTED AT PLAIN target. The recorded
+    command attaches to target-hardened, which (C) now refuses, so it cannot be
+    run as written any more. Against `target` it reproduces:
+
+        lldb -b -o "breakpoint set --name main" -o run -o "image list" -o quit \
+            -- ./target amindneedsbookslikeaswordneedsawhetstone
+
+        [25] ... /usr/lib/system/libsystem_sandbox.dylib
+        [31] ... /usr/lib/system/libsystem_secinit.dylib     (46 images total)
+
+    Same 46 images, same two libraries present, indices shifted (secinit was
+    [37] on target-hardened). Section 12's conclusion is unaffected - secinit
+    loads and does nothing - and the P0 comparison stands.
+
+    => REVIEW: update the command in section 12 to use ./target, or it is dead
+       on a SIP-on machine.
+
+CHECKLIST STATUS: section 14 items (1) through (6) are now all measured under
+SIP ON. Nothing in sections 1-7 was re-run - it is static analysis of a file on
+disk and SIP does not touch it.
+
+
+--------------------------------------------------------------------------------
+16. THE FLAG WORDS ARE NOT FROZEN AT exec() - CS_DEBUGGED AND FRIENDS
+--------------------------------------------------------------------------------
+
+Found by accident, while making target decode its own flags (section 17).
+Section 11 says AMFI writes csflags at exec and userspace never writes it. The
+second half is still true. The word is NOT frozen, though - the KERNEL rewrites
+it when a debugger attaches.
+
+MEASURED FROM OUTSIDE, same pid, with ./csflags:
+
+    ./target amindneedsbookslikeaswordneedsawhetstone hold &
+    ./csflags <pid>                     0x22000205
+    lldb -p <pid>  (attached)
+    ./csflags <pid>                     0x32000025
+    (kill lldb)
+    ./csflags <pid>                     0x32000025   <- sticky
+
+Three bits move, and none of them is subtle:
+
+    + 0x00000020  CS_INVALID_ALLOWED   may run with invalid pages
+    + 0x10000000  CS_DEBUGGED          is or HAS BEEN debugged
+    - 0x00000200  CS_KILL              kill if it becomes invalid
+
+WHY THIS MATTERS FOR THE TALK
+-----------------------------
+This is the machinery that makes software breakpoints legal. A breakpoint is a
+write into a signed, executable page - which invalidates it. With CS_KILL set,
+"kill if it becomes invalid" is exactly what would happen. So the kernel drops
+CS_KILL and adds CS_INVALID_ALLOWED the moment a debugger shows up.
+
+It also connects straight to the brk experiment in section 17: our own write of
+a brk instruction into target's __TEXT, with NO debugger attached and CS_KILL
+still set, was not killed by code signing - the process died on the brk itself,
+at the right PC. So the COW copy that mach_vm_protect(VM_PROT_COPY) makes is not
+what CS_KILL is watching. Worth a caveat if someone asks: I did not chase down
+where exactly the validation is skipped for a COW private page.
+
+CS_DEBUGGED being sticky is the other half. A process that was debugged once
+carries that bit for the rest of its life. The flag name says so out loud.
+
+Slide impact: the presenter note on "no fim das contas, é um bit" said the word
+is written ONCE. That is now qualified on the slide - written at exec, updated by
+the kernel on debugger attach, never written by userspace.
+
+
+--------------------------------------------------------------------------------
+17. target NOW DECODES BOTH FLAG WORDS ITSELF
+--------------------------------------------------------------------------------
+
+detect_debugger() used to print one bare hex word. It now prints both flag words with
+every bit named, so the demo does not need a second terminal to be readable.
+
+    p_flag=0x00005806  P_TRACED=1  p_debugger=0
+      0x00000002  P_CONTROLT                 has a controlling terminal
+      0x00000004  P_LP64                     process is LP64
+      0x00000800  P_TRACED                   debugged process being traced
+      0x00001000  P_DISABLE_ASLR             ASLR disabled for this process
+      0x00004000  P_EXEC                     process called exec
+    csflags=0x32000025
+      0x00000001  CS_VALID                   signature currently valid
+      0x00000004  CS_GET_TASK_ALLOW          task_for_pid is permitted
+      0x00000020  CS_INVALID_ALLOWED         may run with invalid pages
+      0x02000000  CS_NO_UNTRUSTED_HELPERS    no non-platform dyld or Rosetta
+      0x10000000  CS_DEBUGGED                is or has been debugged
+      0x20000000  CS_SIGNED                  has a signature
+
+The hex line is unchanged and still first, so every earlier note that quotes it
+still reads true.
+
+TWO DIFFERENT WORDS, DO NOT MIX THEM UP ON STAGE
+------------------------------------------------
+    p_flag    BSD process state, sysctl KERN_PROC_PID -> kinfo_proc.
+              P_* names, from the SDK: sys/proc.h
+    csflags   what AMFI wrote at exec (and the kernel updates, section 16).
+              CS_* names, from xnu: osfmk/kern/cs_blobs.h
+
+target reads its OWN csflags with csops(getpid(), CS_OPS_STATUS, ...) - the same
+call ./csflags makes against any pid. No entitlement needed to inspect yourself.
+
+WHERE THE TABLES LIVE
+---------------------
+    flags.h        struct flag_desc, print_flag_bits(), the 28 CS_* flags,
+                   the csops extern and CS_OPS_STATUS
+    proc_flags.h   the 32 P_* flags (includes flags.h)
+
+csflags.c now includes flags.h instead of carrying its own copy of the table, so
+the two tools can never drift apart. Its output is byte for byte what it was.
+No build.sh change was needed - headers, not new translation units.
+
+MEASURED, all three (SIP ON):
+
+    ./target <pass>                    p_flag 0x00004004   csflags 0x22000205
+    ./target-hardened <pass>           p_flag 0x00004004   csflags 0x22011311
+    ./target <pass> under lldb         p_flag 0x00005806   csflags 0x32000025
+
+That last line is section 16 in one run: the hardened-vs-not story and the
+debugger story, printed by the binary itself.
+
+STILL TO UPDATE: demo.txt step 6 quotes the old single-line output and the old
+p_flag value (0x00005804, captured without a tty). It should read 0x00005806 and
+mention that the decode now follows.
+
+
+--------------------------------------------------------------------------------
+18. RENAMES - WARCRAFT ONLY IN THE XOR KEY
+--------------------------------------------------------------------------------
+
+The demo code used Warcraft names for everything. Now only the XOR key does.
+
+    mach_vm_adventures.c   ->  hddb.c      (Horaddrim + db, like gdb/lldb)
+    mach_vm_adventures     ->  hddb
+    arthas()               ->  detect_debugger()
+    gallywix()             ->  check_passphrase()
+    goblin_gallywix()      ->  fake_check_passphrase()   (interpose.c)
+    kFrostmourne           ->  kEncodedSecret
+    "frostmourne hungers"  ->  "debugger detected"
+    kAzeroth               ->  kAzeroth                  (kept - it IS the key)
+
+Renamed in: target.c, interpose.c, hddb.c, build.sh, .gitignore, demo.sh,
+lldb_demo.sh, lldb_trap_demo.sh, reveal_password.sh, native_target_functions.sh,
+disarm_target_functions.sh, and every reference in this file and demo.txt.
+
+WHAT MOVED AS A SIDE EFFECT, and it is not the rename's fault
+-------------------------------------------------------------
+Section 17 added the flag tables to target. Their description strings live in
+__TEXT.__cstring, which grew, which pushed __TEXT.__const later in the binary:
+
+                        before        now
+    __const address     0x1000009d8   0x100001577
+    __const offset      0x9d8 (2520)  0x1577 (5495)
+    _detect_debugger    0x1000004b0   0x100000500
+    _check_passphrase   0x1000005cc   0x1000007ec
+
+Sections 1-7 were re-measured and now carry the new numbers. reveal_password.sh
+and lldb_trap_demo.sh derive the offset with otool at runtime, so neither needed
+a change - which is exactly why they were written that way.
+
+ONE DEMO GOT UGLIER: 0x1577 is not 8-byte aligned, so `disarm -r` straddles the
+blob and the first row shows bytes from the string before it. See the alignment
+gotcha in section 2. If that bothers you on stage, the fix is one line in
+target.c:
+
+    static const unsigned char kEncodedSecret[] __attribute__((aligned(8))) = {
+
+It has NOT been applied - it changes the binary, and the -d -o dump is clean
+either way.
+
+
+--------------------------------------------------------------------------------
+19. hddb break - A BREAKPOINT WITH NO ptrace AT ALL
+--------------------------------------------------------------------------------
+
+THE QUESTION
+------------
+debugserver uses ptrace(PT_ATTACHEXC). Is ptrace actually required to receive a
+breakpoint exception, or is a task port enough? If a task port is enough, then
+everything in sections 6-10 is already most of a debugger.
+
+ANSWER: A TASK PORT IS ENOUGH. Not one ptrace call anywhere in hddb.
+
+    ./hddb break <pid> <addr>
+
+        breakpoint
+          pid             4954
+          addr            0x102d6c7ec
+          exception port  0x1c03  (EXC_MASK_BREAKPOINT, no ptrace)
+          saved           0xd10203ff
+          wrote           0xd4200000  (brk #0)
+          waiting for the target to run into it...
+
+        *** trapped ***
+          exception       6  (EXC_BREAKPOINT)
+          code[0]         0x1
+          code[1]         0x102d6c7ec  (the faulting address)
+          pc              0x102d6c7ec
+          x0              0x16d0936e1
+          lr              0x102d6ca30
+          restored        0xd10203ff
+          replied         KERN_SUCCESS - the target runs on
+          hits            1
+
+The target survives and keeps looping. Measured, not assumed.
+
+THE INSTRUCTION
+---------------
+ARM64 has no int3. BRK #imm16 encodes as 0xd4200000 | (imm16 << 5), so brk #0
+is 0xd4200000. Verified two ways rather than from memory:
+
+    printf '.text\nbrk #0\nbrk #0xf000\n' | clang -c -x assembler -o brk.o -
+    otool -tvV brk.o          d4200000  brk #0
+                              d43e0000  brk #0xf000
+
+    and lldb's own breakpoint, read out of a live process with our tool:
+        before   e8 00 80 d2      (mov x8, #0x7)
+        after    00 00 20 d4      (brk #0)
+
+So lldb uses brk #0 here, not the brk #0xf000 that turns up in some writeups.
+Reading its breakpoint out of the target with hddb is a demo in itself.
+
+THE PLUMBING, ALL OF IT
+-----------------------
+    mach_port_allocate(MACH_PORT_RIGHT_RECEIVE)   our own port
+    mach_port_insert_right(MAKE_SEND)             a send right to hand out
+    task_get_exception_ports(EXC_MASK_BREAKPOINT) save whoever had it
+    task_set_exception_ports(task, EXC_MASK_BREAKPOINT, port,
+                             EXCEPTION_DEFAULT | MACH_EXCEPTION_CODES,
+                             THREAD_STATE_NONE)
+    add_breakpoint()                              read 4 bytes, write brk #0
+    mach_msg(MACH_RCV_MSG)                        block
+    mach_exc_server()                             MIG decodes, calls us back
+    mach_msg(MACH_SEND_MSG)                       reply KERN_SUCCESS
+
+That is the whole debugger. Exceptions on Darwin are Mach messages first; the
+BSD signal is what happens only if nobody claimed the Mach exception.
+
+MIG AGAIN, and the numbers are worth a slide next to mach_vm.defs:
+
+    SDK=$(xcrun --show-sdk-path)
+    mig -user mach_excUser.c -server mach_excServer.c -header mach_exc.h \
+        -I$SDK/usr/include $SDK/usr/include/mach/mach_exc.defs
+
+        222 lines of .defs  ->  809 User.c + 814 Server.c + 313 header
+                            =   1936 lines of C
+
+build.sh runs that before compiling hddb, so nothing is vendored in the tree.
+
+WHY NO PC REWIND IS NEEDED
+--------------------------
+BRK is a synchronous exception: the pc is left ON the brk, not after it. Measured
+- pc and code[1] are both exactly the address we patched. Restore the original
+instruction, reply KERN_SUCCESS, and the thread re-executes it. On x86 you would
+have to walk eip back over the int3; here you do nothing.
+
+code[0] = 0x1 is EXC_ARM_BREAKPOINT. code[1] is the address.
+
+WHAT IT DOES NOT DO YET
+-----------------------
+One-shot only - the breakpoint is removed when it fires. Re-arming needs a
+hardware single step (ARM_DEBUG_STATE64, flavor 15, MDSCR_EL1.SS) to get past
+the restored instruction before writing the brk back. Also single-threaded, no
+symbol lookup, and it only restores the first saved exception port.
+
+AND THE PART THAT MATTERS FOR THE TALK
+--------------------------------------
+    $ pflag <pid>   before   p_flag=0x00004004  P_TRACED=0  p_debugger=0
+    $ pflag <pid>   during   p_flag=0x00004004  P_TRACED=0  p_debugger=0
+    $ pflag <pid>   after    p_flag=0x00004004  P_TRACED=0  p_debugger=0
+
+P_TRACED IS NEVER SET. detect_debugger() cannot see us. It trips on lldb every
+time, and it does not trip on hddb, because P_TRACED is a ptrace flag and we
+never call ptrace. Same breakpoint, same trap, invisible to the check.
+
+That is the punchline for the "talk is cheap" slide, which is still a TODO.
+
+
+--------------------------------------------------------------------------------
+20. RUNNING THE BREAKPOINT DEMO
+--------------------------------------------------------------------------------
+
+STANDALONE
+----------
+    ./breakpoint_demo.sh                          target / check_passphrase
+    ./breakpoint_demo.sh "" target detect_debugger   any other symbol
+    ./breakpoint_demo.sh "" target-hardened        fails at task_for_pid (0x5)
+    ./breakpoint_demo.sh <pid>                     explicit pid
+
+It resolves the symbol itself, so no address has to be typed on stage:
+
+    nm -n target | awk '$3 == "_check_passphrase" {print $1}'     vmaddr
+    otool -l target | awk '/segname __TEXT$/{f=1} f&&/vmaddr/'    segment base
+    file offset = symbol vmaddr - __TEXT vmaddr
+    live addr   = vmmap __TEXT base + file offset
+
+Same derivation reveal_password.sh does for __const, so it survives a rebuild
+that moves things (which section 18 just proved can happen).
+
+It prints p_flag and csflags on both sides of the trap. That is the whole point
+of the demo, in the output:
+
+    --- before ---
+      p_flag          0x4004   P_TRACED=0
+      pid 6133  csflags = 0x22000205
+    --- after ---
+      p_flag          0x4004   P_TRACED=0
+      pid 6133  csflags = 0x22000225
+
+P_TRACED never moves. csflags gains only CS_INVALID_ALLOWED (0x20), from the
+task port - no CS_DEBUGGED, and CS_KILL is still set. Rows 1 and 3 of the table
+on the "essa palavra muda debaixo de você" slide, live.
+
+P_TRACED comes from `ps -p <pid> -o flags=`, which prints p_flag in hex. No
+extra binary needed for the demo.
+
+STAGECRAFT: run it against a FRESH target. CS_INVALID_ALLOWED is sticky for the
+life of the process, so the second run against the same pid shows 0x22000225 on
+BOTH sides and the transition is gone. In demo.sh press `t` to restart the
+targets before running step 9.
+
+IN demo.sh
+----------
+Step 9, labelled `hddb`. Runs breakpoint_demo.sh, then ./csflags on the same pid
+so the absence of CS_DEBUGGED is on screen next to the presence of
+CS_INVALID_ALLOWED. The menu now goes 1-9.
+
+ORDER SUGGESTION FOR THE TALK: run step 3 (detect_debugger tripping under lldb)
+and step 9 back to back. Same anti-debug check, same breakpoint idea, opposite
+outcome - and the only difference is which API the debugger used.
+
+TIMEOUT PATH IS SAFE, measured: break on a symbol that never runs again
+(detect_debugger against an already-started process) and after 30s you get
+
+    mach_msg(receive): (ipc/rcv) timed out (0x10004003)
+
+hddb still restores the saved instruction on the way out - read the address back
+afterwards and it is the original prologue, and the target keeps looping. A
+timed-out breakpoint does not leave a live brk in someone's __TEXT.
+
+
+--------------------------------------------------------------------------------
+21. THE PROJECT ZERO LOADER - THIS TALK, COMPOSED
+--------------------------------------------------------------------------------
+
+Re-read the article to build the "uns macetes aleatórios #2" slide, instead of
+working from section 12's summary. Everything below is quoted or paraphrased
+from the post itself.
+
+    Samuel Groß, "Fuzzing iOS code on macOS at native speed"
+    Project Zero, 2021-05-20
+    https://projectzero.google/2021/05/fuzzing-ios-code-on-macos-at-native.html
+
+FIRST, A CORRECTION
+-------------------
+Section 12 attributed this to Ivan Fratric. It is Samuel Groß. Fixed in place.
+Do not say the wrong name on stage - P0 authors are in the room at conferences
+like this one.
+
+THE GOAL
+--------
+Run iOS binaries natively on macOS so fuzzing runs at full arm64 speed with no
+emulator. The CPU was never the obstacle - same instruction set. macOS simply
+refuses to finish setting up an iOS process.
+
+THE WALL, precisely
+-------------------
+libsystem_secinit.dylib is a userspace library initializer that runs before
+main(). Its logic: if the active platform is iOS AND the entitlement
+com.apple.private.security.no-sandbox is NOT present, initialize the App
+Sandbox. It asks secinitd(8) for a profile, secinitd cannot identify the app,
+and secinit calls abort(3). The process is dead before main().
+
+THE LOADER - AND WHY IT BELONGS IN THIS TALK
+--------------------------------------------
+    posix_spawn(..., PLATFORM_IOS, POSIX_SPAWN_START_SUSPENDED)
+        the child is born suspended
+
+    task_for_pid on the suspended child
+        "the runner binary will either need the com.apple.security.cs.debugger
+        entitlement or root privileges"          <- our entitlement thread
+
+    vm_protect + vm_write to patch dyld's _amfi_check_dyld_policy_self so it
+    returns 0x5f, i.e. "dyld interposing and other features are allowed"
+                                                 <- our hddb, exactly: writing
+                                                    instructions into another
+                                                    process through a task port
+
+    DYLD_INTERPOSE xpc_copy_entitlements_for_self, returning a dictionary that
+    claims com.apple.private.security.no-sandbox
+                                                 <- our very first demo
+
+    SIGCONT
+
+Three of those four steps are demos already in this deck. No exotic bug - a task
+port, an instruction patch, and a symbol swap before main(). That is the whole
+point of the slide.
+
+EXACT STRINGS, since they go on a slide (verified, not recalled)
+----------------------------------------------------------------
+    xpc_copy_entitlements_for_self          the interposed function
+    com.apple.private.security.no-sandbox   the faked entitlement
+    com.apple.security.cs.debugger          what the runner needs (or root)
+    _amfi_check_dyld_policy_self            the dyld function patched
+    0x5f                                    what the patch makes it return
+    secinitd(8)                             who secinit asks for the profile
+
+STILL TRUE FROM SECTION 12
+--------------------------
+secinit is NOT the hardened runtime. Userspace, before main(), decides the
+sandbox - versus CS_RUNTIME (0x10000), evaluated by AMFI in the kernel at
+exec(). They share the entitlements blob and nothing else.
+
+ALSO FROM THE ARTICLE, consistent with our own measurements: AMFI will not
+accept a self-signed certificate for an iOS binary even with SIP disabled - it
+wants an Apple signature or a valid provisioning profile. The technique gets the
+process running; it does not get you arbitrary signing.
+
+
+--------------------------------------------------------------------------------
+22. HISTORY CHECK - THE "por baixo dos panos" TIMELINE AGAINST xnu TAGS
+--------------------------------------------------------------------------------
+
+The timeline slide was never checked against source. Two lines were wrong. Both
+were checked on 2026-12-04 against github.com/apple-oss-distributions/xnu
+release tags, plus a live disassembly on this machine. The mapping from tag to
+macOS version is the usual one; it was not checked separately.
+
+    xnu-1228         10.5   Leopard
+    xnu-2782.1.97    10.10  Yosemite
+    xnu-3247.1.106   10.11  El Capitan
+    xnu-6153.11.26   10.15  Catalina
+    xnu-7195.50.7.100.1  11  Big Sur
+
+SIP - WHEN, PRECISELY
+---------------------
+The slide said "Darwin 9 -> 19: taskgated, hardened by SIP". SIP does not exist
+at Darwin 9. But "SIP = El Capitan" is only half the story:
+
+    tag              bsd/sys/csr.h    bsd/kern/kern_csr.c
+    xnu-1228         absent           -
+    xnu-2782.1.97    PRESENT          static int csr_allow_all = 1;
+                                      rootless=1 boot-arg flips it to 0
+    xnu-3247.1.106   present          static int csr_allow_all = 0;
+
+SIP's code shipped in Yosemite (Darwin 14) but was turned off unless you booted
+with rootless=1. El Capitan (Darwin 15) is where it is on by default.
+
+And the very first csr.h already has CSR_ALLOW_TASK_FOR_PID (1 << 2). SIP has
+been about task_for_pid from day one. That is worth one sentence on stage.
+
+BIG SUR DID NOT DROP THE TRAP
+-----------------------------
+The slide said Big Sur "dropa as Mach traps pra usar syscalls". Wrong. It ADDED
+syscalls next to the trap:
+
+    xnu-6153  bsd/kern/syscalls.master   no task_read_for_pid / inspect
+    xnu-7195  bsd/kern/syscalls.master   538 task_inspect_for_pid
+                                         539 task_read_for_pid
+    xnu-7195  osfmk/mach/mach_traps.h    task_for_pid still declared
+
+And on this machine, macOS 26.7.3 (25G342):
+
+    libsystem_kernel`task_for_pid:       mov x16, #-0x2d (-45)   svc #0x80
+    libsystem_kernel`task_read_for_pid:  mov x16, #0x21b (539)   svc #0x80
+
+The deck's own lldb demo already showed the -45. The slide contradicted it.
+
+STILL NOT VERIFIED
+------------------
+  - "Leopard adds the taskgated gate". task_for_pid_posix_check first appears
+    in xnu-1228 bsd/vm/vm_unix.c, so the uid/posix gate is a Leopard addition.
+    But the taskgated upcall is NOT in vm_unix.c at 1228. It is there by 6153
+    (__KERNEL_WAITING_ON_TASKGATED_CHECK_ACCESS_UPCALL__). Where Leopard's
+    taskgated check lived has not been found.
+  - When task_for_pid-allow and com.apple.system-task-ports first appeared.
+  - The Monterey entitlement suffixes (.control .read .name.safe .token.read).
+
+Slide fixed: the range is now split into Darwin 9 -> 14 (taskgated) and
+Darwin 15 -> 19 (SIP on by default, CSR_ALLOW_TASK_FOR_PID). The Big Sur line
+now says the new syscalls sit next to the -45 trap.
