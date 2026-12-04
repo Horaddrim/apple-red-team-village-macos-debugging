@@ -364,6 +364,42 @@ the flavor hierarchy from the next slide is already visible in the signature.
 
 ---
 
+# antes do kernel: só trocar a função
+
+<div class="text-sm op-60 -mt-3 mb-4">mesmo binário, mesma senha errada — o <code>dyld</code> troca <code>check_passphrase</code> antes da <code>main()</code></div>
+
+<DemoClip cast="d1-interpose.cast" kind="dyld" banner="DYLD_INTERPOSE · dyld troca o símbolo, sem task port, sem kernel" />
+
+<div class="text-xs op-60 mt-3">
+  repara: <code>access denied</code> → <code>hello</code> + <code>access granted</code>
+  &nbsp;·&nbsp; <code>P_TRACED=0</code> nos dois
+</div>
+
+<!--
+The gentlest of the three answers from the previous slide, and the only one
+that never asks the kernel for anything. Recorded with ./record.sh
+d1_interpose; anyone can run the same two commands after ./build.sh.
+
+First run: ./target wrong prints its own p_flag and csflags, then "access
+denied". Second run: the same binary with DYLD_INSERT_LIBRARIES pointing at
+interpose.dylib. interpose.c is 20 lines: a __DATA,__interpose entry that tells
+dyld "when anyone calls check_passphrase, call fake_check_passphrase instead".
+The fake prints "hello" and returns 1, so the wrong password is accepted.
+
+Two things to point at:
+- P_TRACED=0 and the csflags word are identical in both runs. Nothing debugged
+  this process; dyld rewired it while loading it.
+- This works because target has no library validation. On target-hardened the
+  same insert is refused (CS_FORCED_LV, the bit slide) - do not explain yet,
+  the map's dashed box comes back in the recap.
+
+This is the trick that comes back twice later: the iOS slide ("DYLD_INTERPOSE
+do primeiro demo") and Project Zero's loader, which interposed
+xpc_copy_entitlements_for_self.
+-->
+
+---
+
 # talk is cheap
 
 <div class="text-sm op-60 -mt-3 mb-4">lendo a senha da memória de outro processo — e o mesmo comando no hardened</div>
