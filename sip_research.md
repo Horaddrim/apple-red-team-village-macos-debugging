@@ -154,19 +154,40 @@ root contra os processos protegidos, e é o que faz o AMFI afrouxar o exec."
 The timeline's "SIP was about task_for_pid from day one" is replaced by "SIP's
 first header already had a task_for_pid switch; it governs root."
 
-### Next: E and F, `csrutil enable --without debug`
+### E and F: `csrutil enable --without debug`
 
-The narrow mode is accepted by Recovery on this macOS. Runs E (user) and F
-(root) measure it, with the same commands. `sip_matrix.sh` saves them to
-`results/sip-custom-*.txt` and records the full `csrutil status` listing.
-Questions it answers:
+Files: `results/sip-custom-user.txt` (E), `sip-custom-root.txt` (F).
+`csrutil status` reports `unknown (Custom Configuration)`, with only
+"Debugging Restrictions: disabled". The active config is `0x00000004`: exactly
+one switch, **`CSR_ALLOW_TASK_FOR_PID`**. `--without debug` relaxes that bit
+and nothing else.
 
-- which switches `--without debug` relaxes (`tfp` names the config bits);
-- whether root still gets the platform task ports with only those switches;
-- whether the exec-time csflags change, i.e. whether the dyld and lldb rows
-  flip as in C and D, or stay as in A and B.
+| | A: on, user | B: on, root | **E: debug, user** | **F: debug, root** | C: off, user | D: off, root |
+|---|---|---|---|---|---|---|
+| `tfp` control of target-hardened, sleep, launchd | refused | refused | refused | **ok** | refused | ok |
+| csflags at exec | normal | normal | **normal** | **normal** | relaxed | relaxed |
+| dyld hook on target-hardened | blocked | blocked | **blocked** | **blocked** | fired | fired |
+| lldb attach to target-hardened | refused | refused | **attached** | **attached** | attached | attached |
 
-Restore afterwards with `csrutil clear` or `csrutil enable` in Recovery.
+### What one bit does
+
+Isolating `CSR_ALLOW_TASK_FOR_PID` splits the C/D effects into two groups:
+
+- **This bit alone** gives root every task port, launchd included (F = D).
+  It also lets lldb attach to the hardened target even as the user (E = C).
+  An unentitled tool running as the user is still refused (E = A). So the bit
+  opens the door for root and for Apple's entitled debugger, not for an
+  ordinary process.
+- **Not this bit:** the exec-time csflags changes (CS_ENFORCEMENT, CS_KILL,
+  CS_HARD and CS_FORCED_LV dropped) and the dyld hook firing on the hardened
+  target. In E and F the csflags words match A exactly, so those come from one
+  of the other five switches a full `disable` relaxes. Which one is not yet
+  measured.
+
+So the switch named in the very first `csr.h` does exactly what its name says,
+and is measurable in isolation. Its effect lives outside open-source xnu.
+
+Restore with `csrutil clear` or `csrutil enable` in Recovery.
 
 ## Reusable checks
 

@@ -1,0 +1,33 @@
+date       2026-12-04T16:21:02-0300
+macOS      26.7.3 (25G342)
+kernel     25.6.0
+csrutil    unknown (Custom Configuration).
+           Configuration:
+           Apple Internal: disabled
+           Kext Signing: enabled
+           Filesystem Protections: enabled
+           Debugging Restrictions: disabled
+           DTrace Restrictions: enabled
+           NVRAM Protections: enabled
+           BaseSystem Verification: enabled
+           Boot-arg Restrictions: enabled
+           Kernel Integrity Protections: enabled
+           Authenticated Root Requirement: enabled
+           This is an unsupported configuration, likely to break in the future and leave your machine in an unknown state.
+boot-args  
+run        SIP custom, caller root, targets owned by the invoking user
+           dyld test runs as the caller; lldb attaches as the caller
+
+caller  uid 0
+SIP     active config  0x00000004  TASK_FOR_PID
+SIP     CSR_ALLOW_TASK_FOR_PID  allowed
+
+pid     process           csflags     platform  runtime  gta   control   read    inspect  name
+962     target            0x22000205  -         -        yes   ok       ok     ok      ok
+971     target-hardened   0x22011311  -         yes      -     ok       ok     ok      ok
+977     sleep             0x26011b11  yes       yes      -     ok       ok     ok      ok
+1       launchd           0x26015b11  yes       yes      -     ok       ok     ok      ok
+
+behaviour                target           target-hardened
+DYLD_INSERT hook         fired           blocked         
+lldb attach              attached        attached        

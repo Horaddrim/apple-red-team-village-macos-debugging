@@ -1285,4 +1285,9 @@ Results 2026-12-04, macOS 26.7.3: for the user, SIP off changes nothing in
 the task-port table. For root, SIP off is the whole difference: control of
 target-hardened, /bin/sleep and launchd. SIP off also drops CS_ENFORCEMENT,
 CS_KILL, CS_HARD and CS_FORCED_LV at exec, which is why the dyld hook and lldb
-get into target-hardened. Next: runs E/F with csrutil enable --without debug.
+get into target-hardened.
+
+E/F, csrutil enable --without debug: config 0x4, CSR_ALLOW_TASK_FOR_PID alone.
+That one bit gives root every task port (= D) and lets lldb into
+target-hardened even as the user (= C). csflags stay as in A and the dyld hook
+stays blocked, so the exec-time loosening comes from another switch.
