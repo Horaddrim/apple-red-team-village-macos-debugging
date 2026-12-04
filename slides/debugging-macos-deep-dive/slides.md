@@ -503,7 +503,7 @@ $ codesign -d --entitlements - /usr/bin/vmmap
 ```text
 $ codesign -d --entitlements - ./hddb
 
-Executable=/Users/horaddrim/labs/hddb
+Executable=~/labs/hddb
 ```
 
 <div class="text-xs op-70 mt-3 leading-relaxed">
