@@ -346,8 +346,8 @@ Three answers, increasing in privilege:
 
 1. DYLD_INTERPOSE — not really debugging at all. You rewrite the process from the
    inside before main() runs. No kernel involvement, no permission check, nothing to
-   entitle. In the demo binary it replaces check_passphrase (interpose.c, the
-   next slide's clip).
+   entitle. The next slide's clip points it at xpc_pipe_routine (xpc_spy.c) and
+   reads what the process sends down that XPC pipe.
 
 2. task_for_pid() — now you are asking the kernel for authority over someone else.
    Mach trap -45. This is where the entitlement story starts.
@@ -368,36 +368,64 @@ the flavor hierarchy from the next slide is already visible in the signature.
 
 # antes do kernel: só trocar a função
 
-<div class="text-sm op-60 -mt-3 mb-4">mesmo binário, mesma senha errada — o <code>dyld</code> troca <code>check_passphrase</code> antes da <code>main()</code></div>
+<div class="text-sm op-60 -mt-3 mb-4">o <code>dyld</code> troca <code>xpc_pipe_routine</code> antes da <code>main()</code> — e o XPC que passa por esse funil, a gente lê</div>
 
-<DemoClip cast="d1-interpose.cast" kind="dyld" banner="DYLD_INTERPOSE · dyld troca o símbolo, sem task port, sem kernel" />
+<DemoClip cast="xpc-spy.cast" kind="dyld" banner="DYLD_INTERPOSE · xpc_pipe_routine — sem task port, sem kernel" />
 
 <div class="text-xs op-60 mt-3">
-  repara: <code>access denied</code> → <code>hello</code> + <code>access granted</code>
-  &nbsp;·&nbsp; <code>P_TRACED=0</code> nos dois
+  repara: <code>xpc &gt;&gt;</code> o pedido &nbsp;·&nbsp; <code>xpc &lt;&lt;</code> a resposta inteira
+  &nbsp;·&nbsp; o símbolo é exportado, mas <span class="text-[#e7c44d]">nenhum header declara</span>
 </div>
 
 <!--
 The gentlest of the three answers from the previous slide, and the only one
-that never asks the kernel for anything. Recorded with ./record.sh
-d1_interpose; anyone can run the same two commands after ./build.sh.
+that never asks the kernel for anything - and instead of a toy, a real tip
+right at the start. Recorded with ./record.sh xpc_spy; reproduce with
+./xpc_spy_demo.sh or demo.sh d10, after ./build.sh.
 
-First run: ./target wrong prints its own p_flag and csflags, then "access
-denied". Second run: the same binary with DYLD_INSERT_LIBRARIES pointing at
-interpose.dylib. interpose.c is 20 lines: a __DATA,__interpose entry that tells
-dyld "when anyone calls check_passphrase, call fake_check_passphrase instead".
-The fake prints "hello" and returns 1, so the wrong password is accepted.
+What plays, two beats:
+  1. dyld_info -exports libxpc.dylib: _xpc_pipe_routine is exported (the SDK's
+     libxpc.tbd lists it too), but no header declares it - nothing in
+     /usr/include. You write the prototype yourself.
+  2. DYLD_INSERT_LIBRARIES=./xpc_spy.dylib ./xpc_probe root. xpc_probe only
+     calls getpwnam("root"); libinfo turns that into an XPC round trip to
+     opendirectoryd, and our hook prints both sides:
+       xpc >>  getpwnam, name=root
+       xpc <<  root's whole passwd record
+     Root on purpose: same reply on every Mac, nobody's personal data.
 
-Two things to point at:
-- P_TRACED=0 and the csflags word are identical in both runs. Nothing debugged
-  this process; dyld rewired it while loading it.
-- This works because target has no library validation. On target-hardened the
-  same insert is refused (CS_FORCED_LV, the bit slide) - do not explain yet,
-  the map's dashed box comes back in the recap.
+xpc_spy.c is 37 lines: a __DATA,__interpose entry that tells dyld "when anyone
+calls xpc_pipe_routine, call spy_xpc_pipe_routine instead". The spy prints the
+request, calls the real one, prints the reply. Nothing debugged this process;
+dyld rewired it while loading it.
 
-This is the trick that comes back twice later: the iOS slide ("DYLD_INTERPOSE
-do primeiro demo") and Project Zero's loader, which interposed
-xpc_copy_entitlements_for_self.
+Do NOT say "all XPC". Measured on this machine: the hook sees calls that reach
+xpc_pipe_routine from outside libxpc - here libinfo's user lookups (getpwnam,
+getpwuid -> opendirectoryd). A CFPreferences read and a raw xpc_connection round
+trip to cfprefsd never reached it. ./xpc_spy_demo.sh shows both: getpwnam lights
+the hook, ./xpc_probe --connection gets its reply with the hook silent. Most app
+XPC (xpc_connection, NSXPCConnection) is not this pipe, or calls it inside
+libxpc where interposing cannot reach. If someone asks "does this see all XPC?",
+the answer is no: the second run in xpc_spy_demo.sh is the proof, and the
+backup slide "o funil não é todo XPC" has the full table (./xpc_paths.sh).
+
+What it does show: one exported, undeclared function, swapped before main(),
+and you read a system daemon's request and reply - no task_for_pid, no csflags,
+no entitlement, no kernel.
+
+The signature, if asked: no public header has it, but Apple's own open source
+calls it. Libinfo's lookup.subproj/ds_module.c (apple-oss-distributions/Libinfo)
+does rc = xpc_pipe_routine(od_pipe, payload, &reply) with an int rc, an
+xpc_pipe_t and an xpc_object_t reply. That pins it down as
+int (xpc_pipe_t, xpc_object_t, xpc_object_t *), and it is the exact call our
+hook catches in this clip.
+
+This works because xpc_probe has no library validation. On target-hardened an
+inserted dylib is refused (CS_FORCED_LV, the bit slide) - do not explain yet,
+the map's dashed box comes back in the recap.
+
+The trick comes back at the end: Project Zero's loader interposed
+xpc_copy_entitlements_for_self - another XPC function, the same move.
 -->
 
 ---
@@ -2290,42 +2318,59 @@ disable also relaxes.
 
 ---
 
-# macete extra: todo o XPC do processo
+# o funil não é todo XPC
 
-<div class="text-sm op-60 -mt-3 mb-4">o mesmo <code>DYLD_INTERPOSE</code> do primeiro clip — só que apontado pra um funil de verdade</div>
+<div class="text-sm op-60 -mt-3 mb-4">o mesmo hook do primeiro clip, cinco caminhos de XPC — <code>./xpc_paths.sh</code> → <code>results/xpc-paths.txt</code></div>
 
-<DemoClip cast="xpc-spy.cast" kind="dyld" banner="DYLD_INTERPOSE · xpc_pipe_routine — request e reply de todo XPC" height="330px" />
+<div class="xpct">
 
-<div class="text-xs op-55 mt-3 leading-relaxed">
-  <code>xpc_pipe_routine</code> é o funil de quase todo XPC do processo &nbsp;·&nbsp;
-  o símbolo existe no <code>libxpc.dylib</code>, mas <span class="text-[#e7c44d]">não tem declaração</span>
-  em header nenhum — nem <code>/usr/include/xpc/</code>, nem o <code>libxpc.tbd</code> do SDK
+| caminho                                    | resposta | o hook em `xpc_pipe_routine`                 |
+| ------------------------------------------ | -------- | -------------------------------------------- |
+| `getpwnam("root")` → libinfo → opendirectoryd | ok       | <span class="yes">vê pedido e resposta</span> |
+| `xpc_connection` → `cfprefsd`              | ok       | <span class="no">quieto</span>               |
+| `xpc_connection`, listener anônimo         | ok       | <span class="no">quieto</span>               |
+| `NSXPCConnection`, listener anônimo        | ok       | <span class="no">quieto</span>               |
+| `CFPreferencesCopyAppValue`                | ok       | <span class="no">quieto</span>               |
+
 </div>
 
+<div class="text-xs op-55 mt-4 leading-relaxed">
+  interpose só pega chamada que cruza imagem &nbsp;·&nbsp; quieto = não passa pelo funil interponível,
+  não "nunca chama" &nbsp;·&nbsp; <code>./xpc_paths.sh --lldb</code> conta com breakpoint
+</div>
+
+<style>
+.xpct table {
+  font-size: 0.65rem;
+}
+.xpct th,
+.xpct td {
+  padding: 0.35em 0.6em;
+}
+.xpct td:first-child {
+  opacity: 0.75;
+}
+.xpct .no {
+  color: #3b82f6;
+}
+.xpct .yes {
+  color: #00ff41;
+}
+</style>
+
 <!--
-The tie-up. This is interpose.c from the first clip (demo 1), with
-check_passphrase swapped for xpc_pipe_routine - xpc_spy.c, built by build.sh.
-Reproduce: ./xpc_spy_demo.sh (or demo.sh d10).
+Only if someone asks "does that hook see all XPC?" after the opening clip.
 
-What plays, two beats:
-  1. dyld_info -exports libxpc.dylib shows _xpc_pipe_routine really is there.
-  2. DYLD_INSERT_LIBRARIES=./xpc_spy.dylib ./xpc_probe root. xpc_probe just
-     calls getpwnam("root"); libinfo turns that into an XPC round-trip to
-     opendirectoryd, and our hook prints both sides:
-       xpc >>  getpwnam name=root
-       xpc <<  the whole passwd record, uid 0, /var/root, /bin/sh
-     We looked up root on purpose - the reply is the same on every Mac and
-     carries nobody's personal data.
+Answer: no. xpc_paths.m makes one round trip per path and checks the reply came
+back; the hook (xpc_spy.dylib, the opening clip's) counts what it saw, minus the
+one getpwuid Foundation does at startup. Only the libinfo path lights it up.
+xpc_connection, NSXPCConnection and CFPreferences all get their replies with the
+hook silent.
 
-Why it belongs at the end: xpc_pipe_routine is the funnel almost every XPC
-conversation in a process goes through. Hook this one function and you see
-request and reply of all of it - no task_for_pid, no csflags, no entitlement,
-no kernel. The cheapest vector in the talk, and it is the first demo's trick
-pointed at something that matters.
+The caveat, said out loud: interposing only sees calls that cross an image
+boundary. Zero hits means those paths do not go through the interposable
+xpc_pipe_routine - not that libxpc never calls it internally. The breakpoint
+column (./xpc_paths.sh --lldb) answers that one.
 
-The honest caveat if asked for the signature: there is no declaration anywhere
-on disk - not in /usr/include/xpc/, not in the SDK's libxpc.tbd. Only the
-exported symbol in the shared cache. The prototype that circulates comes from
-the community's reverse engineering, not Apple docs. xpc_spy.c declares just
-enough (xpc_pipe_t as void *, the three args) to interpose it.
+notes.txt section 25 has the full write-up.
 -->

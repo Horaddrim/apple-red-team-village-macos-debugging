@@ -6,6 +6,7 @@
 /tfp
 /xpc_spy.dylib
 /xpc_probe
+/xpc_paths
 
 *.dSYM/
 

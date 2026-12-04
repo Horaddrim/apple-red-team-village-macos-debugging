@@ -12,3 +12,6 @@ echo "--- sem o spy ---"
 
 echo "--- com o spy ---"
 DYLD_INSERT_LIBRARIES="$DIR/xpc_spy.dylib" "$DIR/xpc_probe" "$USER_ARG"
+
+echo "--- com o spy, via xpc_connection: o hook fica quieto ---"
+DYLD_INSERT_LIBRARIES="$DIR/xpc_spy.dylib" "$DIR/xpc_probe" --connection

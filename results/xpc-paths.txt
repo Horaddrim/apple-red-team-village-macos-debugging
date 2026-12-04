@@ -1,0 +1,13 @@
+date       2026-12-04T17:56:45-0300
+macOS      26.7.3 (25G342)
+kernel     25.6.0
+hook       xpc_spy.dylib interposes xpc_pipe_routine
+baseline   1 hit(s) at startup: getpwuid
+
+mode             path                                       round trip  new hits  rpc_name seen  lldb calls
+idle             Foundation loaded, nothing sent (baseline) -           0         -              -
+pipe             getpwnam(root) via libinfo                 ok          1         getpwnam       -
+connection       xpc_connection -> cfprefsd                 ok          0         -              -
+connection-anon  xpc_connection, anonymous listener         ok          0         -              -
+nsxpc-anon       NSXPCConnection, anonymous listener        ok          0         -              -
+cfprefs          CFPreferencesCopyAppValue                  ok          0         -              -

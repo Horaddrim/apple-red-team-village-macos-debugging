@@ -1295,3 +1295,45 @@ E/F, csrutil enable --without debug: config 0x4, CSR_ALLOW_TASK_FOR_PID alone.
 That one bit gives root every task port (= D) and lets lldb into
 target-hardened even as the user (= C). csflags stay as in A and the dyld hook
 stays blocked, so the exec-time loosening comes from another switch.
+
+
+--------------------------------------------------------------------------------
+25. WHAT THE xpc_pipe_routine HOOK SEES - AND WHAT IT DOES NOT
+--------------------------------------------------------------------------------
+
+The opening clip (xpc-spy) interposes xpc_pipe_routine and prints every request
+and reply that passes through it. The first version of that slide said "todo
+XPC do processo". That was wrong, and this is the experiment that shows it.
+
+Reproduce:   ./build.sh && ./xpc_paths.sh
+Result:      results/xpc-paths.txt
+Code:        xpc_paths.m (one binary, one mode per XPC path), xpc_spy.c (hook)
+
+Each mode makes one XPC round trip and checks the reply came back. The hook
+hits of the "idle" mode (Foundation loaded, nothing sent) are subtracted, since
+Foundation does one getpwuid of its own at startup.
+
+macOS 26.7.3 (25G342), 2026-12-04:
+
+  mode              path                                  round trip  new hits
+  pipe              getpwnam(root) via libinfo            ok          1 (getpwnam)
+  connection        xpc_connection -> cfprefsd            ok          0
+  connection-anon   xpc_connection, anonymous listener    ok          0
+  nsxpc-anon        NSXPCConnection, anonymous listener   ok          0
+  cfprefs           CFPreferencesCopyAppValue             ok          0
+
+What it shows: the interpose hook sees calls that reach xpc_pipe_routine from
+OUTSIDE libxpc - libinfo's user and group lookups to opendirectoryd. It does
+not see xpc_connection, NSXPCConnection or CFPreferences traffic. Most app XPC
+uses those, so "o XPC que passa por esse funil" is the honest wording.
+
+What it does NOT show: whether xpc_connection calls xpc_pipe_routine inside
+libxpc. Interposing cannot see calls inside one image, so 0 hits means "not
+through the interposable pipe", not "never calls it". ./xpc_paths.sh --lldb adds
+a column with a breakpoint count, which does see calls inside libxpc. It has to
+run in a real terminal: with Developer Mode off, lldb's process launch waits on
+an authorization prompt. Not yet run - fill in the column and this paragraph
+when it is.
+
+If the question comes on stage ("does this see all XPC?"): no. The backup slide
+"o funil não é todo XPC" has the table.

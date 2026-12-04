@@ -156,7 +156,7 @@ d9() {
 }
 
 d10() {
-    hdr "DYLD_INTERPOSE no xpc_pipe_routine - todo XPC do processo"
+    hdr "DYLD_INTERPOSE no xpc_pipe_routine - o XPC que passa por esse funil"
     cmd "dyld_info -exports /usr/lib/system/libxpc.dylib | grep _xpc_pipe_routine"
     step || return
     dyld_info -exports /usr/lib/system/libxpc.dylib 2>/dev/null | grep '_xpc_pipe_routine$'
@@ -164,6 +164,10 @@ d10() {
     cmd "DYLD_INSERT_LIBRARIES=./xpc_spy.dylib ./xpc_probe root"
     step || return
     DYLD_INSERT_LIBRARIES="$DIR/xpc_spy.dylib" "$DIR/xpc_probe" root
+    step || return
+    cmd "DYLD_INSERT_LIBRARIES=./xpc_spy.dylib ./xpc_probe --connection     (o hook fica quieto)"
+    step || return
+    DYLD_INSERT_LIBRARIES="$DIR/xpc_spy.dylib" "$DIR/xpc_probe" --connection
 }
 
 FN=(d1 d2 d3 d4 d5 d6 d7 d8 d9 d10)

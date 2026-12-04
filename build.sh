@@ -17,6 +17,9 @@ clang -O0 -dynamiclib -Wl,-undefined,dynamic_lookup \
 clang -O0 -g -Wall -Wextra \
     -o "$DIR/xpc_probe" "$DIR/xpc_probe.c" || exit 1
 
+clang -O0 -g -Wall -Wextra -fobjc-arc -framework Foundation \
+    -o "$DIR/xpc_paths" "$DIR/xpc_paths.m" || exit 1
+
 # hddb needs the server half of mach_exc.defs. mig(1) generates it; the .defs
 # ships in the SDK, so there is nothing vendored in this tree.
 SDK="$(xcrun --show-sdk-path)"
