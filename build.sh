@@ -26,3 +26,6 @@ clang -O0 -g -Wall -Wextra \
 
 clang -O0 -g -Wall -Wextra \
     -o "$DIR/csflags" "$DIR/csflags.c" || exit 1
+
+clang -O0 -g -Wall -Wextra \
+    -o "$DIR/tfp" "$DIR/tfp.c" || exit 1

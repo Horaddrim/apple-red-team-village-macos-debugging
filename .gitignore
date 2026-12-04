@@ -3,6 +3,7 @@
 /interpose.dylib
 /hddb
 /csflags
+/tfp
 
 *.dSYM/
 
