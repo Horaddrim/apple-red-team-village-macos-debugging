@@ -194,7 +194,7 @@ without it. That is why the next two thirds of the talk are about one trap.
 
 The four bullets are the roadmap — point back at this slide later:
   1. task port          -> task_for_pid, the entitlement fight
-  2. ler/escrever       -> mach_vm_read_overwrite / mach_vm_write
+  2. ler/escrever       -> mach_vm_read / mach_vm_write
   3. breakpoints        -> brk #0 + a Mach exception port, no ptrace
   4. profit??           -> the joke
 
@@ -203,7 +203,7 @@ The four bullets are the roadmap — point back at this slide later:
 taught most of us this stuff, and the wink is worth the two seconds.
 
 And the honest version of the joke: by the end, items 1 to 3 are all done with
-about 200 lines of C. There is no step 4. That IS step 4.
+hddb.c, 514 lines of C. There is no step 4. That IS step 4.
 -->
 
 ---
@@ -229,7 +229,7 @@ mark on purpose: the recap shows this same map with the box filled in.
 Four ways to get at another process, one per click:
   1. lldb (amber) - debugserver: ptrace plus a task port.
   2. vmmap (grey) - Apple's own tool. Only a task port, and a wall of
-     entitlements. It comes back on "mas o que bloqueiou a gente?".
+     entitlements. It comes back on "mas o que bloqueou a gente?".
   3. hddb (green) - ours. A task port plus an exception port. No ptrace.
   4. DYLD_INTERPOSE (dashed) - not a debugger at all. dyld swaps a symbol
      before main() and never asks the kernel's gate.
@@ -245,7 +245,7 @@ asked, say exactly that.
 clicks: 4
 ---
 
-# ta, primeiro, que p***a é um debugger mesmo?
+# por dentro: três jeitos de entrar em outro processo
 
 <div class="relative w-full" style="height: 360px">
 
@@ -277,11 +277,11 @@ clicks: 4
   style="top: 0px"
 >
 
-<div class="fbox red">task_for_pid(mach_task_self(), pid, &amp;port)</div>
+<div class="fbox green">task_for_pid(mach_task_self(), pid, &amp;port)</div>
 <div class="farrow">trap <span class="fsw">-45</span> &nbsp;·&nbsp; user → kernel</div>
 <div class="fbox blue">mac_proc_check_get_task(cred, &amp;pident, TASK_FLAVOR_CONTROL)</div>
 <div class="farrow">send right &nbsp;·&nbsp; kernel → user</div>
-<div class="fbox red">mach_vm_read_overwrite(port, addr, size, data, &amp;outsize)</div>
+<div class="fbox green">mach_vm_read(port, addr, size, &amp;data, &amp;count)</div>
 <div class="farrow">MIG &nbsp;·&nbsp; user → kernel</div>
 <div class="fbox grey">target vm_map &nbsp;—&nbsp; never scheduled</div>
 
@@ -307,10 +307,10 @@ clicks: 4
   border: 1px solid;
   border-radius: 2px;
 }
-.fbox.red {
-  border-color: #ef4444;
-  background: rgba(239, 68, 68, 0.1);
-  color: #ffb4b4;
+.fbox.green {
+  border-color: #00ff41;
+  background: rgba(0, 255, 65, 0.08);
+  color: #b7ffc9;
 }
 .fbox.blue {
   border-color: #3b82f6;
@@ -346,7 +346,8 @@ Three answers, increasing in privilege:
 
 1. DYLD_INTERPOSE — not really debugging at all. You rewrite the process from the
    inside before main() runs. No kernel involvement, no permission check, nothing to
-   entitle. This is the demo binary's gallywix hook.
+   entitle. In the demo binary it replaces check_passphrase (interpose.c, the
+   next slide's clip).
 
 2. task_for_pid() — now you are asking the kernel for authority over someone else.
    Mach trap -45. This is where the entitlement story starts.
@@ -355,10 +356,11 @@ Three answers, increasing in privilege:
 
 Then the diagram. The point to land: the target process NEVER RUNS during any of this.
 It is grey because it is passive — it never executes a single instruction on the
-debugger's behalf. Everything happens in the debugger's context (red) or the kernel's
+debugger's behalf. Everything happens in the debugger's context (green, the hddb
+path) or the kernel's
 (blue). Each colour change is a context switch.
 
-Note mach_vm_read_overwrite's first parameter is typed vm_map_read_t, not task_t —
+Note mach_vm_read's first parameter is typed vm_map_read_t, not task_t —
 the flavor hierarchy from the next slide is already visible in the signature.
 -->
 
@@ -433,7 +435,7 @@ If asked how the offset was found, notes.txt sections 1-6.
 clicks: 1
 ---
 
-# mas o que bloqueiou a gente?
+# mas o que bloqueou a gente?
 
 <div class="text-sm op-60 -mt-3 mb-3">mesma syscall, mesma trap, porém entitlements diferentes</div>
 
@@ -459,7 +461,7 @@ $ codesign -d --entitlements - /usr/bin/vmmap
 ```
 
 <div class="text-xs op-70 mt-3 leading-relaxed">
-  <span class="text-[#00ff41]">.read.safe</span> não é documentada abertamente pela Apple — absent from
+  <span class="text-[#00ff41]">.read.safe</span> não é documentada abertamente pela Apple —
   pelo menos tu não acha ela no XNU OSS. Quem da o enforce é o AMFI.
   Tu também acha esse entitlement em outras ferramentas da Apple como:
   <code>vmmap</code>, <code>leaks</code>, <code>heap</code>,
@@ -559,7 +561,7 @@ documentation and it did not appear anywhere in the xnu source sweep, because
 the check lives in AMFI, which is closed source. You only learn it exists by
 running codesign against Apple's own tools.
 
-Beat 2 — click. Now the mechanism, live. Breakpoint on task_for_pid lands on the
+Beat 2 — click. Now the mechanism, as lldb showed it. Breakpoint on task_for_pid lands on the
 libSystem stub, which IS the trap: mov x16, #-45 then svc #0x80. That is the -45
 from the earlier slide, in real ARM64, three instructions long.
 
@@ -830,7 +832,8 @@ runs in userspace before main(). Nice symmetry worth mentioning: P0's workaround
 was to interpose xpc_copy_entitlements_for_self — the same DYLD_INTERPOSE trick
 from the first demo, pointed at the security layer itself.
 
-Demo: ./csflags <pid> against target, target-hardened and 1.
+Reproduce: ./csflags <pid> against target, target-hardened and 1 (demo.sh d8).
+The table on the slide is that output.
 
 QUEM ESCREVE: nobody in userspace. AMFI plus the kernel parse the CodeDirectory
 at exec() and write the word there. Careful with "once", because I measured
@@ -921,8 +924,8 @@ com.apple.security.cs.debugger (or get-task-allow) is simply not debuggable.
 With SIP on, the attacker being privileged does not enter into it: lldb as root
 is refused too.
 
-Left column ties back to the anti-debug demo: P_TRACED is lit, arthas notices,
-"frostmourne hungers". Same run, two different layers watching each other — the
+Left column ties back to the anti-debug clip: P_TRACED is lit, detect_debugger()
+notices and prints "debugger detected". Same run, two different layers watching each other — the
 kernel let lldb in, and the process can still see that it happened.
 
 Plant, do not explain: csflags=0x32000025 on the left comes back at the end as
@@ -942,8 +945,8 @@ target-hardened fails for a completely different reason (no CS_GET_TASK_ALLOW),
 and it failed with SIP off too. Two separate gates, and the next slide separates
 them cleanly by turning this one off with a single byte.
 
-Demo: lldb -b -o run -o quit -- ./target-hardened <pass>, then the same against
-./target. Nothing else needed.
+Reproduce: lldb -b -o run -o quit -- ./target-hardened <pass>, then the same
+against ./target. Nothing else needed. sip_matrix.sh records the same row.
 -->
 
 ---
@@ -1108,7 +1111,7 @@ not configuration. There is no API to relax it.
    CLEARINSTALLER, CLEAR_LV and CLEARPLATFORM — and CLEARPLATFORM is annotated
    DEVELOPMENT-only, so it is not in a release kernel.
 
-2. mach_vm_adventures — cannot help even in principle. csflags is kernel proc
+2. mach_vm_write into the target — cannot help even in principle. csflags is kernel proc
    state, not memory in the target's address space, so mach_vm_write has nothing
    to aim at. And it is circular: you would need the task port you are trying to
    obtain in order to write anything at all.
@@ -1118,13 +1121,14 @@ not configuration. There is no API to relax it.
    the CodeDirectory blob; find the blob through LC_CODE_SIGNATURE (dataoff) plus
    the superblob index. Clear CS_RUNTIME: 0x00010002 -> 0x00000002.
 
-   DEMO ORDER, and it is worth doing live because it undoes the previous slide in
-   one byte:
+   THE ORDER, walked through on the slide (reproduce it on a copy of
+   target-hardened); it is worth the time because it undoes the previous slide
+   in one byte:
 
      a) unpatched target-hardened  — lldb says "Not allowed to attach to
         process", interpose prints "access denied"
      b) flip the bit
-     c) the SAME binary — lldb attaches ("frostmourne hungers"), interpose fires
+     c) the SAME binary — lldb attaches ("debugger detected"), interpose fires
         ("hello" + "access granted")
      d) codesign --verify -vvv still says "valid on disk" and "satisfies its
         Designated Requirement". It does not notice.
@@ -1275,7 +1279,7 @@ Read it path by path, pointing at the bit in the box:
   lldb            CS_RUNTIME on the target refuses the debugger, even though
                   debugserver is entitled ("e o lldb?").
   vmmap           passes on entitlements alone; a weaker flavor does not help
-                  an unentitled tool ("mas o que bloqueiou a gente?").
+                  an unentitled tool ("mas o que bloqueou a gente?").
   hddb            needs 0x4 CS_GET_TASK_ALLOW on the target. Present on
                   target, absent on target-hardened.
   DYLD_INTERPOSE  never asks the kernel, but dyld reads CS_FORCED_LV and
@@ -1611,7 +1615,7 @@ correct answer is "I measured it from outside, I did not read that path".
 
 <div class="ios">
 
-<div class="ibox host">lldb &nbsp;<span class="op-50">· host, macOS</span></div>
+<div class="ibox lldb">lldb &nbsp;<span class="op-50">· host, macOS</span></div>
 <div class="iarrow">GDB Remote Serial Protocol</div>
 <div class="ibox wire">usbmuxd &nbsp;<span class="op-50">· <code>/var/run/usbmuxd</code></span></div>
 <div class="iarrow">USB &nbsp;ou&nbsp; WiFi</div>
@@ -1634,10 +1638,10 @@ correct answer is "I measured it from outside, I did not read that path".
   border: 1px solid;
   border-radius: 2px;
 }
-.ibox.host {
-  border-color: #ef4444;
-  background: rgba(239, 68, 68, 0.1);
-  color: #ffb4b4;
+.ibox.lldb {
+  border-color: #e7c44d;
+  background: rgba(231, 196, 77, 0.08);
+  color: #f3dd8f;
 }
 .ibox.wire {
   border-color: #6b7280;
@@ -1698,76 +1702,10 @@ is not installed on this laptop so I could not confirm them in DVTFoundation.
 -->
 
 ---
-
-# uns macetes aleatórios
-
-<div class="text-sm op-60 -mt-3 mb-5">hooka isso e você vê todo o XPC do processo</div>
-
-<div class="xpc">
-
-```text {all|6}
-$ dyld_info -exports /usr/lib/system/libxpc.dylib | grep xpc_pipe
-
-    0x00001B9C  _xpc_pipe_create
-    0x00001B8C  _xpc_pipe_create_from_port
-    0x00033ECC  _xpc_pipe_create_reply_from_port
-    0x00005E6C  _xpc_pipe_routine
-    0x00033E28  _xpc_pipe_routine_async
-    0x00005DDC  _xpc_pipe_routine_with_flags
-    0x0001609C  _xpc_pipe_simpleroutine
-```
-
-</div>
-
-<div class="text-xs op-60 mt-5 leading-relaxed">
-  o símbolo é <span class="text-[#00ff41]"><code>_xpc_pipe_routine</code></span>
-  — com underscore, que é o mangling C de <code>xpc_pipe_routine()</code>
-</div>
-
-<div class="text-xs op-45 mt-2 leading-relaxed">
-  17 símbolos <code>xpc_pipe*</code> ao todo &nbsp;·&nbsp; e nenhuma declaração:
-  nem em <code>/usr/include/xpc/</code>, nem no <code>libxpc.tbd</code> do SDK ;)
-</div>
-
-<style>
-.xpc pre {
-  font-size: 0.62rem !important;
-  line-height: 1.55;
-}
-</style>
-
-<!--
-Slide de um item só. Tempo pra falar, não pra ler.
-
-xpc_pipe_routine é o funil por onde passa praticamente toda conversa XPC de um
-processo. Hooka essa função e você vê request e reply de tudo — sem precisar de
-task port, sem entitlement, sem kernel. É DYLD_INTERPOSE do primeiro demo
-apontado pra uma coisa que importa de verdade.
-
-Verificado nesta máquina, não é de cabeça:
-
-  dyld_info -exports /usr/lib/system/libxpc.dylib | grep xpc_pipe
-      0x00005E6C  _xpc_pipe_routine
-      0x00033E28  _xpc_pipe_routine_async
-      0x00001B9C  _xpc_pipe_create
-      0x00001B8C  _xpc_pipe_create_from_port
-
-O detalhe que vale contar: NÃO existe declaração dela em lugar nenhum. Não está
-em /usr/include/xpc/, não está no libxpc.tbd do SDK, não está em nenhum header
-do disco. Só o símbolo, no dyld shared cache. Se alguém perguntar a assinatura,
-seja honesto: a que circula por aí vem de engenharia reversa da comunidade, não
-de documentação da Apple.
-
-Ligação com o resto da talk: esse é o vetor mais barato de todos. Nada de
-task_for_pid, nada de csflags, nada de entitlement. Só trocar um símbolo antes
-da main() rodar.
--->
-
----
 clicks: 2
 ---
 
-# uns macetes aleatórios #2
+# uns macetes aleatórios
 
 <div class="text-sm op-60 -mt-3 mb-4">rodar código iOS nativo no Mac — e por que isso é essa talk inteira</div>
 
@@ -1777,15 +1715,15 @@ clicks: 2
   <code>posix_spawn</code> &nbsp;<span class="op-50">· <code>PLATFORM_IOS</code> + <code>START_SUSPENDED</code></span>
 </div>
 <div class="parrow">o processo nasce parado</div>
-<div class="pbox hot">
+<div class="pbox mach">
   <code>task_for_pid</code> &nbsp;<span class="op-50">· <code>com.apple.security.cs.debugger</code> ou root</span>
 </div>
 <div class="parrow"><code>vm_protect</code> + <code>vm_write</code> &nbsp;·&nbsp; a mesma dupla do nosso <code>hddb</code></div>
-<div class="pbox hot">
+<div class="pbox mach">
   patch em <code>_amfi_check_dyld_policy_self</code> &nbsp;<span class="op-50">· <code>return 0x5f</code></span>
 </div>
 <div class="parrow">agora o dyld aceita interpose</div>
-<div class="pbox hot">
+<div class="pbox dyld">
   <code>DYLD_INTERPOSE</code> em <code>xpc_copy_entitlements_for_self</code>
 </div>
 <div class="parrow">devolve <code>com.apple.private.security.no-sandbox</code></div>
@@ -1826,15 +1764,20 @@ clicks: 2
   background: rgba(107, 114, 128, 0.08);
   color: #c9ccd1;
 }
-.pbox.hot {
-  border-color: #ef4444;
-  background: rgba(239, 68, 68, 0.1);
-  color: #ffb4b4;
-}
-.pbox.done {
+.pbox.mach {
   border-color: #00ff41;
   background: rgba(0, 255, 65, 0.08);
-  color: #00ff41;
+  color: #b7ffc9;
+}
+.pbox.dyld {
+  border: 1px dashed #9ca3af;
+  background: rgba(156, 163, 175, 0.08);
+  color: #d4d4d4;
+}
+.pbox.done {
+  border-color: #d4d4d4;
+  background: rgba(212, 212, 212, 0.06);
+  color: #ffffff;
 }
 .parrow {
   text-align: center;
@@ -1852,7 +1795,8 @@ clicks: 2
 
 <!--
 The closing callback. Everything in this talk, used by someone else, for real
-work. Three of the four red boxes are demos the audience already watched.
+work. The coloured boxes are clips the audience already watched: task_for_pid
+and vm_write are hddb's green path, DYLD_INTERPOSE is the grey first clip.
 
 WHAT THEY WANTED: run iOS binaries natively on a Mac, so fuzzing runs at full
 arm64 speed with no emulator. The CPU was never the problem - same instructions.
@@ -1897,6 +1841,35 @@ the process running; it does not get you arbitrary signing.
 VERIFIED: author, function names and the entitlement string were read off the
 article, not from memory. It is Samuel Groß, not Ivan Fratric - notes.txt had
 that wrong for a while.
+-->
+
+---
+layout: center
+class: text-center
+---
+
+# então: que p***a é um debugger mesmo?
+
+<div class="text-xl mt-8 op-85">
+  um <span class="text-[#00ff41]">task port</span>, uma <span class="text-[#3b82f6]">trap</span> e uma mensagem Mach
+</div>
+
+<div class="text-sm mt-5 op-60">
+  o <span class="text-[#e7c44d]">ptrace</span> é opcional — e é ele que acende o <code>P_TRACED</code>
+</div>
+
+<!--
+The bookend. Same question as the third slide, now answerable in one line.
+Pause on it before reading it out.
+
+Green task port: hddb's path. Blue trap: the kernel deciding (-45, and the
+csflags bit behind it). The Mach message: mach_vm_read, mach_vm_write and the
+exception reply are all messages to a port.
+
+Second line: lldb's way works too, but it is a choice, and it is the choice the
+anti-debug looks for. The four points in demo.txt, one more time if there is
+time: task port + trap + message; one bit decides (with SIP on, root does not
+help); a weaker flavor does not help, entitlements do; ptrace is optional.
 -->
 
 ---
@@ -2313,4 +2286,70 @@ four-target version and the reasoning.
 The point of rows 3 and 4: --without debug does NOT touch csflags, so the dyld
 block stays. The exec-time loosening comes from another switch that a full
 disable also relaxes.
+-->
+
+---
+
+# macete extra: todo o XPC do processo
+
+<div class="text-sm op-60 -mt-3 mb-5">hooka isso e você vê todo o XPC do processo</div>
+
+<div class="xpc">
+
+```text {all|6}
+$ dyld_info -exports /usr/lib/system/libxpc.dylib | grep xpc_pipe
+
+    0x00001B9C  _xpc_pipe_create
+    0x00001B8C  _xpc_pipe_create_from_port
+    0x00033ECC  _xpc_pipe_create_reply_from_port
+    0x00005E6C  _xpc_pipe_routine
+    0x00033E28  _xpc_pipe_routine_async
+    0x00005DDC  _xpc_pipe_routine_with_flags
+    0x0001609C  _xpc_pipe_simpleroutine
+```
+
+</div>
+
+<div class="text-xs op-60 mt-5 leading-relaxed">
+  o símbolo é <span class="text-[#00ff41]"><code>_xpc_pipe_routine</code></span>
+  — com underscore, que é o mangling C de <code>xpc_pipe_routine()</code>
+</div>
+
+<div class="text-xs op-45 mt-2 leading-relaxed">
+  17 símbolos <code>xpc_pipe*</code> ao todo &nbsp;·&nbsp; e nenhuma declaração:
+  nem em <code>/usr/include/xpc/</code>, nem no <code>libxpc.tbd</code> do SDK ;)
+</div>
+
+<style>
+.xpc pre {
+  font-size: 0.62rem !important;
+  line-height: 1.55;
+}
+</style>
+
+<!--
+Slide de um item só. Tempo pra falar, não pra ler.
+
+xpc_pipe_routine é o funil por onde passa praticamente toda conversa XPC de um
+processo. Hooka essa função e você vê request e reply de tudo — sem precisar de
+task port, sem entitlement, sem kernel. É DYLD_INTERPOSE do primeiro demo
+apontado pra uma coisa que importa de verdade.
+
+Verificado nesta máquina, não é de cabeça:
+
+  dyld_info -exports /usr/lib/system/libxpc.dylib | grep xpc_pipe
+      0x00005E6C  _xpc_pipe_routine
+      0x00033E28  _xpc_pipe_routine_async
+      0x00001B9C  _xpc_pipe_create
+      0x00001B8C  _xpc_pipe_create_from_port
+
+O detalhe que vale contar: NÃO existe declaração dela em lugar nenhum. Não está
+em /usr/include/xpc/, não está no libxpc.tbd do SDK, não está em nenhum header
+do disco. Só o símbolo, no dyld shared cache. Se alguém perguntar a assinatura,
+seja honesto: a que circula por aí vem de engenharia reversa da comunidade, não
+de documentação da Apple.
+
+Ligação com o resto da talk: esse é o vetor mais barato de todos. Nada de
+task_for_pid, nada de csflags, nada de entitlement. Só trocar um símbolo antes
+da main() rodar.
 -->
