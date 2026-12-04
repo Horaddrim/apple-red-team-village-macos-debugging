@@ -59,6 +59,23 @@ paint_hddb() {
         -e "s/brk #0/${GREEN}&${N}/"
 }
 
+paint_xpc() {
+    sed -l -E \
+        -e "s/xpc >>/${AMBER}&${N}/" \
+        -e "s/xpc <</${GREEN}&${N}/" \
+        -e "s/\"(getpwnam|rpc_name)\"/${GREEN}&${N}/"
+}
+
+clip_xpc_spy() {
+    say "dyld_info -exports /usr/lib/system/libxpc.dylib | grep _xpc_pipe_routine"
+    dyld_info -exports /usr/lib/system/libxpc.dylib 2>/dev/null | grep '_xpc_pipe_routine$'
+    sleep 2.5
+    clear_screen
+    say "DYLD_INSERT_LIBRARIES=./xpc_spy.dylib ./xpc_probe root"
+    DYLD_INSERT_LIBRARIES=./xpc_spy.dylib ./xpc_probe root 2>&1 | paint_xpc
+    sleep 5
+}
+
 clip_d1_interpose() {
     say "./target wrong"
     ./target wrong
@@ -92,7 +109,7 @@ clip_d9_hddb_break() {
     sleep 4
 }
 
-CLIPS=(d1_interpose d4_reveal d3_lldb_detect d9_hddb_break)
+CLIPS=(d1_interpose d4_reveal d3_lldb_detect d9_hddb_break xpc_spy)
 
 STARTED=()
 fresh_targets() {
@@ -118,7 +135,7 @@ if [ "$1" = "--play" ]; then
     exit
 fi
 
-for f in target target-hardened interpose.dylib hddb csflags; do
+for f in target target-hardened interpose.dylib hddb csflags xpc_spy.dylib xpc_probe; do
     [ -e "$DIR/$f" ] || { echo "$f missing - run ./build.sh once" >&2; exit 1; }
 done
 command -v asciinema >/dev/null || { echo "asciinema missing - brew install asciinema" >&2; exit 1; }
@@ -135,6 +152,7 @@ for c in "${WANT[@]}"; do
         d4_reveal)      size=80x18 ;;
         d3_lldb_detect) size=84x24 ;;
         d9_hddb_break)  size=84x26 ;;
+        xpc_spy)        size=112x24 ;;
         *)              size=100x30 ;;
     esac
     case "$c" in

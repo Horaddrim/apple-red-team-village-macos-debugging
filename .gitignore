@@ -4,6 +4,8 @@
 /hddb
 /csflags
 /tfp
+/xpc_spy.dylib
+/xpc_probe
 
 *.dSYM/
 

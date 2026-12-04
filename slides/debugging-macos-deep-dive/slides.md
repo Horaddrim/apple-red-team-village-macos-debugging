@@ -2292,64 +2292,40 @@ disable also relaxes.
 
 # macete extra: todo o XPC do processo
 
-<div class="text-sm op-60 -mt-3 mb-5">hooka isso e você vê todo o XPC do processo</div>
+<div class="text-sm op-60 -mt-3 mb-4">o mesmo <code>DYLD_INTERPOSE</code> do primeiro clip — só que apontado pra um funil de verdade</div>
 
-<div class="xpc">
+<DemoClip cast="xpc-spy.cast" kind="dyld" banner="DYLD_INTERPOSE · xpc_pipe_routine — request e reply de todo XPC" height="330px" />
 
-```text {all|6}
-$ dyld_info -exports /usr/lib/system/libxpc.dylib | grep xpc_pipe
-
-    0x00001B9C  _xpc_pipe_create
-    0x00001B8C  _xpc_pipe_create_from_port
-    0x00033ECC  _xpc_pipe_create_reply_from_port
-    0x00005E6C  _xpc_pipe_routine
-    0x00033E28  _xpc_pipe_routine_async
-    0x00005DDC  _xpc_pipe_routine_with_flags
-    0x0001609C  _xpc_pipe_simpleroutine
-```
-
+<div class="text-xs op-55 mt-3 leading-relaxed">
+  <code>xpc_pipe_routine</code> é o funil de quase todo XPC do processo &nbsp;·&nbsp;
+  o símbolo existe no <code>libxpc.dylib</code>, mas <span class="text-[#e7c44d]">não tem declaração</span>
+  em header nenhum — nem <code>/usr/include/xpc/</code>, nem o <code>libxpc.tbd</code> do SDK
 </div>
-
-<div class="text-xs op-60 mt-5 leading-relaxed">
-  o símbolo é <span class="text-[#00ff41]"><code>_xpc_pipe_routine</code></span>
-  — com underscore, que é o mangling C de <code>xpc_pipe_routine()</code>
-</div>
-
-<div class="text-xs op-45 mt-2 leading-relaxed">
-  17 símbolos <code>xpc_pipe*</code> ao todo &nbsp;·&nbsp; e nenhuma declaração:
-  nem em <code>/usr/include/xpc/</code>, nem no <code>libxpc.tbd</code> do SDK ;)
-</div>
-
-<style>
-.xpc pre {
-  font-size: 0.62rem !important;
-  line-height: 1.55;
-}
-</style>
 
 <!--
-Slide de um item só. Tempo pra falar, não pra ler.
+The tie-up. This is interpose.c from the first clip (demo 1), with
+check_passphrase swapped for xpc_pipe_routine - xpc_spy.c, built by build.sh.
+Reproduce: ./xpc_spy_demo.sh (or demo.sh d10).
 
-xpc_pipe_routine é o funil por onde passa praticamente toda conversa XPC de um
-processo. Hooka essa função e você vê request e reply de tudo — sem precisar de
-task port, sem entitlement, sem kernel. É DYLD_INTERPOSE do primeiro demo
-apontado pra uma coisa que importa de verdade.
+What plays, two beats:
+  1. dyld_info -exports libxpc.dylib shows _xpc_pipe_routine really is there.
+  2. DYLD_INSERT_LIBRARIES=./xpc_spy.dylib ./xpc_probe root. xpc_probe just
+     calls getpwnam("root"); libinfo turns that into an XPC round-trip to
+     opendirectoryd, and our hook prints both sides:
+       xpc >>  getpwnam name=root
+       xpc <<  the whole passwd record, uid 0, /var/root, /bin/sh
+     We looked up root on purpose - the reply is the same on every Mac and
+     carries nobody's personal data.
 
-Verificado nesta máquina, não é de cabeça:
+Why it belongs at the end: xpc_pipe_routine is the funnel almost every XPC
+conversation in a process goes through. Hook this one function and you see
+request and reply of all of it - no task_for_pid, no csflags, no entitlement,
+no kernel. The cheapest vector in the talk, and it is the first demo's trick
+pointed at something that matters.
 
-  dyld_info -exports /usr/lib/system/libxpc.dylib | grep xpc_pipe
-      0x00005E6C  _xpc_pipe_routine
-      0x00033E28  _xpc_pipe_routine_async
-      0x00001B9C  _xpc_pipe_create
-      0x00001B8C  _xpc_pipe_create_from_port
-
-O detalhe que vale contar: NÃO existe declaração dela em lugar nenhum. Não está
-em /usr/include/xpc/, não está no libxpc.tbd do SDK, não está em nenhum header
-do disco. Só o símbolo, no dyld shared cache. Se alguém perguntar a assinatura,
-seja honesto: a que circula por aí vem de engenharia reversa da comunidade, não
-de documentação da Apple.
-
-Ligação com o resto da talk: esse é o vetor mais barato de todos. Nada de
-task_for_pid, nada de csflags, nada de entitlement. Só trocar um símbolo antes
-da main() rodar.
+The honest caveat if asked for the signature: there is no declaration anywhere
+on disk - not in /usr/include/xpc/, not in the SDK's libxpc.tbd. Only the
+exported symbol in the shared cache. The prototype that circulates comes from
+the community's reverse engineering, not Apple docs. xpc_spy.c declares just
+enough (xpc_pipe_t as void *, the three args) to interpose it.
 -->
