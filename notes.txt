@@ -1281,5 +1281,8 @@ sip_research.md has the source findings, what csrutil offers on this macOS, the
 tfp + sip_matrix.sh experiment (runs A-D: SIP on/off x user/root), and every
 check command as a reusable block. Results land in results/.
 
-Status 2026-12-04: A and B done with SIP on. Root gains nothing over the user,
-except a name port for launchd. C and D (SIP off) are pending.
+Results 2026-12-04, macOS 26.7.3: for the user, SIP off changes nothing in
+the task-port table. For root, SIP off is the whole difference: control of
+target-hardened, /bin/sleep and launchd. SIP off also drops CS_ENFORCEMENT,
+CS_KILL, CS_HARD and CS_FORCED_LV at exec, which is why the dyld hook and lldb
+get into target-hardened. Next: runs E/F with csrutil enable --without debug.

@@ -42,8 +42,8 @@ Two more facts used by the tooling:
 
 `csrutil` with no arguments documents only `clear`, `disable`, `enable`,
 `status`, `allow-research-guests` and `authenticated-root`. **No per-switch
-option is documented.** Older macOS accepted `csrutil enable --without debug`,
-which is **unverified** here.
+option is documented.** `csrutil enable --without debug`
+is not listed, but Recovery on macOS 26.7.3 accepts it (2026-12-04).
 
 In Recovery, try the narrow option first and fall back:
 
@@ -96,20 +96,77 @@ Both pieces are built by `./build.sh` like everything else.
 | C | off | user | `./sip_matrix.sh`, after the Recovery step |
 | D | off | root | `sudo ./sip_matrix.sh` |
 
-### Results so far
+### Results (macOS 26.7.3, 25G342)
 
-**A and B, SIP on.** They are identical except for one cell: root gets a *name*
-port for launchd, the uid check. A name port grants neither read nor write.
-Control, read and inspect are refused to root exactly as to the user, on
-`target-hardened`, on `/bin/sleep` and on launchd. Measured with the first
-version of `tfp`; B must be re-run with the current script, which adds the
-active SIP config and the dyld/lldb rows.
+Files: `results/sip-on-user.txt` (A), `sip-on-root.txt` (B),
+`sip-off-user.txt` (C), `sip-off-root.txt` (D). C and D used a full
+`csrutil disable`: active config `0x6f` = UNTRUSTED_KEXTS, UNRESTRICTED_FS,
+TASK_FOR_PID, KERNEL_DEBUGGER, UNRESTRICTED_DTRACE, UNRESTRICTED_NVRAM.
 
-New on the way: a user-owned platform binary (`/bin/sleep`) still hands out a
-name port, while launchd, root-owned, refuses even that as a user. For the name
-flavor, ownership matters; being a platform binary does not.
+`task_for_pid` (control port) from `tfp`, which carries no entitlements:
 
-**C and D:** pending.
+| target | A: on, user | B: on, root | C: off, user | D: off, root |
+|---|---|---|---|---|
+| `target` (get-task-allow) | ok | ok | ok | ok |
+| `target-hardened` | refused | refused | refused | **ok** |
+| `/bin/sleep` (platform) | refused | refused | refused | **ok** |
+| launchd | refused | refused | refused | **ok** |
+
+read and inspect follow the control column exactly. name: everything gets it,
+except launchd for the user (A, C); root gets it in B and D.
+
+Behaviour rows, against `target-hardened`:
+
+| | A | B | C | D |
+|---|---|---|---|---|
+| `DYLD_INSERT_LIBRARIES` hook | blocked | blocked | **fired** | **fired** |
+| `lldb` attach | refused | refused | **attached** | **attached** |
+
+csflags set at exec, SIP on vs off (names from `flags.h`):
+
+| process | SIP on | SIP off | bits gone |
+|---|---|---|---|
+| `target` | `0x22000205` | `0x22000005` | CS_KILL |
+| `target-hardened` | `0x22011311` | `0x22010001` | CS_ENFORCEMENT, CS_KILL, CS_HARD, CS_FORCED_LV |
+| `/bin/sleep` | `0x26011b11` | `0x26010801` | CS_ENFORCEMENT, CS_KILL, CS_HARD, CS_FORCED_LV |
+| launchd | `0x26015b11` | `0x26014a01` | CS_ENFORCEMENT, CS_HARD, CS_FORCED_LV |
+
+CS_RUNTIME stays set everywhere. The hardened runtime flag survives; what goes
+is enforcement and library validation.
+
+### What it means
+
+1. **For a normal user, SIP is not the gate.** C matches A cell for cell in
+   `tfp`. `CSR_ALLOW_TASK_FOR_PID` reads as allowed, and an unentitled user
+   tool still cannot take a hardened or platform task port.
+2. **For root, SIP is the gate.** B to D is the only column change in the
+   task-port table: root goes from "name port only" to control of everything,
+   launchd included. This is the effect `CSR_ALLOW_TASK_FOR_PID` has, and it is
+   in closed source: xnu checks the switch only in `host_set_special_port`.
+3. **SIP off also changes what AMFI writes at exec.** Library validation and
+   enforcement are dropped, so the dyld hook fires on the hardened target. lldb,
+   whose debugserver is Apple-signed and entitled, attaches even as the user
+   (C), while `tfp` as the user is still refused. The difference is the
+   debugger's entitlement, not the uid.
+
+What the stage can say: "SIP não é o portão do *seu* processo. É o portão de
+root contra os processos protegidos, e é o que faz o AMFI afrouxar o exec."
+The timeline's "SIP was about task_for_pid from day one" is replaced by "SIP's
+first header already had a task_for_pid switch; it governs root."
+
+### Next: E and F, `csrutil enable --without debug`
+
+The narrow mode is accepted by Recovery on this macOS. Runs E (user) and F
+(root) measure it, with the same commands. `sip_matrix.sh` saves them to
+`results/sip-custom-*.txt` and records the full `csrutil status` listing.
+Questions it answers:
+
+- which switches `--without debug` relaxes (`tfp` names the config bits);
+- whether root still gets the platform task ports with only those switches;
+- whether the exec-time csflags change, i.e. whether the dyld and lldb rows
+  flip as in C and D, or stay as in A and B.
+
+Restore afterwards with `csrutil clear` or `csrutil enable` in Recovery.
 
 ## Reusable checks
 

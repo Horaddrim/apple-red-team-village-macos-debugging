@@ -1,0 +1,21 @@
+date       2026-12-04T16:13:03-0300
+macOS      26.7.3 (25G342)
+kernel     25.6.0
+csrutil    disabled.
+boot-args  
+run        SIP off, caller user, targets owned by the invoking user
+           dyld test runs as the caller; lldb attaches as the caller
+
+caller  uid 501
+SIP     active config  0x0000006f  UNTRUSTED_KEXTS UNRESTRICTED_FS TASK_FOR_PID KERNEL_DEBUGGER UNRESTRICTED_DTRACE UNRESTRICTED_NVRAM
+SIP     CSR_ALLOW_TASK_FOR_PID  allowed
+
+pid     process           csflags     platform  runtime  gta   control   read    inspect  name
+963     target            0x22000005  -         -        yes   ok       ok     ok      ok
+966     target-hardened   0x22010001  -         yes      -     kr=5     EPERM  EPERM   ok
+970     sleep             0x26010801  yes       yes      -     kr=5     EPERM  EPERM   ok
+1       launchd           0x26014a01  yes       yes      -     kr=5     EPERM  EPERM   kr=5
+
+behaviour                target           target-hardened
+DYLD_INSERT hook         fired           fired           
+lldb attach              attached        attached        

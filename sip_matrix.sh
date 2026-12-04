@@ -50,6 +50,7 @@ HEAD=$(
     printf 'macOS      %s (%s)\n' "$(sw_vers -productVersion)" "$(sw_vers -buildVersion)"
     printf 'kernel     %s\n' "$(uname -r)"
     printf 'csrutil    %s\n' "$(csrutil status 2>/dev/null | sed -n 's/.*status: //p')"
+    csrutil status 2>/dev/null | sed '1d; /^[[:space:]]*$/d; s/^[[:space:]]*/           /'
     printf 'boot-args  %s\n' "$(nvram boot-args 2>/dev/null | cut -f2- || true)"
     printf 'run        SIP %s, caller %s, targets owned by the invoking user\n' "$SIP" "$WHO"
     printf '           dyld test runs as the caller; lldb attaches as the caller\n'
