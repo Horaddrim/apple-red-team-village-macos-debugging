@@ -1162,9 +1162,11 @@ SIP's code shipped in Yosemite (Darwin 14) but was turned off unless you booted
 with rootless=1. El Capitan (Darwin 15) is where it is on by default.
 
 And the very first csr.h already has CSR_ALLOW_TASK_FOR_PID (1 << 2). Measured
-on 2026-12-04 (section 24): that bit alone gives root every task port; it does
-not help a normal user. The stage sentence is "the first csr.h already had the
-bit, and it is root's gate", not "SIP was about task_for_pid from day one".
+on 2026-12-04 (section 24): that bit alone gives root every task port and lets
+Apple's entitled lldb into a hardened target as a normal user; it never helps an
+unentitled tool. The stage sentence is "the first csr.h already had the bit, and
+it is the gate for root and for Apple's lldb", not "SIP was about task_for_pid
+from day one".
 
 BIG SUR DID NOT DROP THE TRAP
 -----------------------------

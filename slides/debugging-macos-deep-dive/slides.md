@@ -632,8 +632,9 @@ release tag (notes.txt sections 22-23), not memory.
    csr_allow_all = 1 unless you boot with rootless=1. El Capitan (xnu-3247)
    flips the default. CSR_ALLOW_TASK_FOR_PID is bit 2 of the very first csr.h.
    Measured today (sip_research.md): that bit alone, via `csrutil enable
-   --without debug`, gives root every task port, launchd included. It is root's
-   gate, not yours.
+   --without debug`, gives root every task port, launchd included, and lets
+   Apple's entitled lldb attach to a hardened target even as a normal user. It
+   never helps an unentitled tool like ours.
 
 3. Hardened runtime and flavors. CS_RUNTIME (0x10000) first appears in Mojave
    (xnu-4903); it is absent in High Sierra. Big Sur (xnu-7195) splits the task
@@ -1134,24 +1135,22 @@ clicks: 1
 
 <div class="sipt">
 
-| medição                                       | SIP on                              | só `--without debug`                | SIP off                             |
-| --------------------------------------------- | ----------------------------------- | ----------------------------------- | ----------------------------------- |
-| `task_for_pid` · usuário → hardened, `launchd` | <span class="no">recusa</span>      | <span class="no">recusa</span>      | <span class="no">recusa</span>      |
-| `task_for_pid` · **root** → hardened, `launchd` | <span class="no">recusa</span>      | <span class="yes">todas as portas</span> | <span class="yes">todas as portas</span> |
-| `csflags` · `target-hardened`                  | `0x22011311`                        | `0x22011311`                        | `0x22010001`                        |
-| `DYLD_INSERT` → `target-hardened`              | <span class="no">access denied</span> | <span class="no">access denied</span> | <span class="yes">hook roda</span> |
-| `lldb` → `target-hardened`                     | <span class="no">attach failed</span> | <span class="yes">anexa</span>      | <span class="yes">anexa</span>      |
+| medição                                        | SIP on                                | só `--without debug`                     | SIP off                                  |
+| ---------------------------------------------- | ------------------------------------- | ---------------------------------------- | ---------------------------------------- |
+| `task_for_pid` · usuário → hardened, `launchd` | <span class="no">recusa</span>        | <span class="no">recusa</span>           | <span class="no">recusa</span>           |
+| `task_for_pid` · **root** → hardened, `launchd` | <span class="no">recusa</span>        | <span class="yes">todas as portas</span> | <span class="yes">todas as portas</span> |
+| `lldb` (usuário) → `target-hardened`           | <span class="no">attach failed</span> | <span class="yes">anexa</span>           | <span class="yes">anexa</span>           |
 
 </div>
 
 <div class="text-xs op-55 mt-4 leading-relaxed">
-  <code>--without debug</code> relaxa só <code>CSR_ALLOW_TASK_FOR_PID</code> (<code>0x4</code>)
-  &nbsp;·&nbsp; SIP off tira <code>FORCED_LV HARD KILL ENFORCEMENT</code> no <code>exec()</code>
+  <code>--without debug</code> relaxa só <code>CSR_ALLOW_TASK_FOR_PID</code> (<code>0x4</code>), e o <code>csflags</code> não muda
+  &nbsp;·&nbsp; SIP off inteiro também tira <code>FORCED_LV HARD KILL ENFORCEMENT</code> no <code>exec()</code>, e o <code>DYLD_INSERT</code> passa
   &nbsp;·&nbsp; reproduz: <code>./sip_matrix.sh</code> e <code>sudo ./sip_matrix.sh</code>
 </div>
 
 <div v-click="1" class="mt-6 text-sm">
-  <span class="op-60">um bit — </span><code>CSR_ALLOW_TASK_FOR_PID</code><span class="op-60"> — é o portão do </span><span class="text-[#3b82f6]">root</span><span class="op-60">, não o seu</span>
+  <span class="op-60">um bit — </span><code>CSR_ALLOW_TASK_FOR_PID</code><span class="op-60"> — é o portão do </span><span class="text-[#3b82f6]">root</span><span class="op-60"> e do </span><span class="text-[#e7c44d]">lldb da Apple</span><span class="op-60">, não o da sua ferramenta</span>
 </div>
 
 <style>
@@ -1178,7 +1177,8 @@ clicks: 1
 The methodology slide, and the answer to two questions this audience will ask:
 "e se eu usar sudo?" and "e se eu desligar o SIP?". Everything on it comes out
 of one script: ./sip_matrix.sh as the user, then sudo ./sip_matrix.sh. Full
-tables in sip_research.md, raw output in results/.
+tables in sip_research.md, raw output in results/, and the five-row version of
+this table (csflags and dyld as rows) is in the backup section.
 
 How this table exists: the lab was first set up with SIP DISABLED, which is how
 the original numbers were taken. Then I measured three configurations, each as
@@ -1186,33 +1186,28 @@ user and as root, on macOS 26.7.3: SIP on, `csrutil enable --without debug`,
 and a full `csrutil disable`. Targets always run as the normal user; only the
 caller changes. Confirm the machine first, always: `csrutil status`.
 
-Read it row by row:
-
-Row 1 - as a normal user, task_for_pid never moves. SIP on, debug switch off,
-SIP fully off: refused every time. For your process, SIP is not the gate. The
-csflags bit is (0x4, the previous slides).
+Row 1 - as a normal user, our unentitled tool never moves. SIP on, debug switch
+off, SIP fully off: refused every time. The csflags bit decides (0x4, the
+previous slides).
 
 Row 2 - the one that changes. Root with SIP on gets nothing the user does not,
 only a name port for launchd. Turn off ONE switch, "Debugging Restrictions",
 which is CSR_ALLOW_TASK_FOR_PID, bit 2 of the very first csr.h, and root gets
-every task port on the machine, launchd included. That bit is root's gate.
-Not in open-source xnu: xnu checks it only in host_set_special_port. The
-task_for_pid effect lives in AMFI.
+every task port on the machine, launchd included. Not in open-source xnu: xnu
+checks it only in host_set_special_port. The task_for_pid effect lives in AMFI.
 
-Row 3 - csflags. --without debug leaves the word identical. Only the full
-disable drops CS_FORCED_LV, CS_HARD, CS_KILL and CS_ENFORCEMENT at exec. Some
-other switch does that; I did not isolate which.
-
-Row 4 - follows from row 3. CS_FORCED_LV is what kills DYLD_INSERT_LIBRARIES
-against target-hardened, so only the full disable lets the hook fire.
-
-Row 5 - lldb gets in with just the debug switch, even as a normal user, with
+Row 3 - lldb gets in with just the debug switch, even as a normal user, with
 CS_RUNTIME still set on the target. debugserver is Apple-signed and entitled;
-the switch lets that entitlement win. Our unentitled tool, as the same user, is
-still refused (row 1). Same bit, different caller.
+the switch lets that entitlement win. Our tool, as the same user, is still
+refused (row 1). Same bit, different caller.
 
-Click 1, the one-liner: one bit, CSR_ALLOW_TASK_FOR_PID, is root's gate, not
-yours.
+Footer, if asked about the hooks: --without debug leaves the csflags word
+identical and the dyld hook blocked. Only the full disable drops CS_FORCED_LV,
+CS_HARD, CS_KILL and CS_ENFORCEMENT at exec, and then DYLD_INSERT_LIBRARIES
+fires on target-hardened. Some other switch does that; I did not isolate which.
+
+Click 1, the one-liner: one bit, CSR_ALLOW_TASK_FOR_PID, is the gate for root
+and for Apple's entitled lldb - not for your tool.
 
 If asked "should I demo with SIP off?": no. Two different things move, and you
 will draw conclusions that do not hold on anyone else's machine. Every number on
@@ -1249,9 +1244,10 @@ Read it path by path, pointing at the bit in the box:
                   target, absent on target-hardened.
   DYLD_INTERPOSE  never asks the kernel, but dyld reads CS_FORCED_LV and
                   refuses the insert.
-  SIP             not your gate: as a user, nothing moves. Its debug switch
-                  is root's gate, and a full disable also loosens what AMFI
-                  derives at exec (the SIP slide).
+  SIP             not our tool's gate: as a user, nothing moves. Its debug
+                  switch is the gate for root and for Apple's entitled lldb,
+                  and a full disable also loosens what AMFI derives at exec
+                  (the SIP slide).
 
 Click 1, the bridge into the climax: on a target that allows it, lldb and hddb
 both get in. The difference is not whether they pass the gate but what they
@@ -2227,4 +2223,58 @@ csrutil enable, and the notes say which rows moved.
 
 Next: our own debugger. The mechanism, then lldb and hddb back to back, then
 the debrief table.
+-->
+
+---
+
+# SIP completo: as cinco medições
+
+<div class="text-sm op-60 -mt-3 mb-4">a versão longa do slide do SIP — <code>results/</code> e <code>sip_research.md</code></div>
+
+<div class="sipt">
+
+| medição                                       | SIP on                              | só `--without debug`                | SIP off                             |
+| --------------------------------------------- | ----------------------------------- | ----------------------------------- | ----------------------------------- |
+| `task_for_pid` · usuário → hardened, `launchd` | <span class="no">recusa</span>      | <span class="no">recusa</span>      | <span class="no">recusa</span>      |
+| `task_for_pid` · **root** → hardened, `launchd` | <span class="no">recusa</span>      | <span class="yes">todas as portas</span> | <span class="yes">todas as portas</span> |
+| `csflags` · `target-hardened`                  | `0x22011311`                        | `0x22011311`                        | `0x22010001`                        |
+| `DYLD_INSERT` → `target-hardened`              | <span class="no">access denied</span> | <span class="no">access denied</span> | <span class="yes">hook roda</span> |
+| `lldb` (usuário) → `target-hardened`           | <span class="no">attach failed</span> | <span class="yes">anexa</span>      | <span class="yes">anexa</span>      |
+
+</div>
+
+<div class="text-xs op-55 mt-4 leading-relaxed">
+  nomes sem o prefixo <code>CS_</code> &nbsp;·&nbsp; SIP off tira <code>FORCED_LV HARD KILL ENFORCEMENT</code> no <code>exec()</code>
+  &nbsp;·&nbsp; <code>launchd</code>: <code>0x26015b11</code> → <code>0x26014a01</code> sem SIP
+</div>
+
+<style>
+.sipt table {
+  font-size: 0.6rem;
+}
+.sipt th,
+.sipt td {
+  padding: 0.35em 0.6em;
+}
+.sipt td:first-child {
+  opacity: 0.75;
+}
+.sipt .no {
+  color: #3b82f6;
+}
+.sipt .yes {
+  color: #00ff41;
+  opacity: 0.85;
+}
+</style>
+
+<!--
+Backup for the SIP slide: the same three configurations with the csflags and
+dyld rows that the main slide folds into its footer. Every cell is in
+results/sip-{on,custom,off}-{user,root}.txt; sip_research.md has the
+four-target version and the reasoning.
+
+The point of rows 3 and 4: --without debug does NOT touch csflags, so the dyld
+block stays. The exec-time loosening comes from another switch that a full
+disable also relaxes.
 -->

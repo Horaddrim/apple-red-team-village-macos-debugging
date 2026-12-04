@@ -149,10 +149,11 @@ is enforcement and library validation.
    (C), while `tfp` as the user is still refused. The difference is the
    debugger's entitlement, not the uid.
 
-What the stage can say: "SIP não é o portão do *seu* processo. É o portão de
-root contra os processos protegidos, e é o que faz o AMFI afrouxar o exec."
-The timeline's "SIP was about task_for_pid from day one" is replaced by "SIP's
-first header already had a task_for_pid switch; it governs root."
+What the stage can say (final wording, after E and F below): "um bit,
+CSR_ALLOW_TASK_FOR_PID, é o portão do root e do lldb da Apple, não o da sua
+ferramenta." The exec-time loosening is a separate switch (E and F). The
+timeline's "SIP was about task_for_pid from day one" is replaced by "the first
+csr.h already had the bit; it is the gate for root and for Apple's lldb".
 
 ### E and F: `csrutil enable --without debug`
 
