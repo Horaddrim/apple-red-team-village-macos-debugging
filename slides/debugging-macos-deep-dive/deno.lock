@@ -1,9 +1,10 @@
 {
   "version": "5",
   "specifiers": {
-    "npm:@slidev/cli@53": "53.0.0_@types+markdown-it@14.2.0_hono@4.13.8_markdown-it@14.3.2_oxc-parser@0.131.0_postcss@8.5.28",
+    "npm:@slidev/cli@53": "53.0.0_playwright-chromium@1.64.1",
     "npm:@slidev/theme-default@latest": "0.25.0",
     "npm:@slidev/theme-seriph@latest": "0.25.0",
+    "npm:playwright-chromium@^1.64.1": "1.64.1",
     "npm:vue@^3.5.33": "3.5.42_typescript@6.0.3"
   },
   "npm": {
@@ -842,7 +843,7 @@
     "@shikijs/vscode-textmate@10.0.2": {
       "integrity": "sha512-83yeghZ2xxin3Nj8z1NMd/NCuca+gsYXswywDy5bHvwlWL8tpTQmzGeUuHd9FC3E/SBEMvzJRwWEOz5gGes9Qg=="
     },
-    "@slidev/cli@53.0.0_@types+markdown-it@14.2.0_hono@4.13.8_markdown-it@14.3.2_oxc-parser@0.131.0_postcss@8.5.28": {
+    "@slidev/cli@53.0.0_playwright-chromium@1.64.1": {
       "integrity": "sha512-/Ex5GNsu0tuR9WKaikJiHsu3wlWwvNoTeliLVHdsuE5qkdD6Fphhi6/l9uNvWjSB3JxLDZUle8Cu9LazBiQ7tA==",
       "dependencies": [
         "@antfu/ni",
@@ -892,6 +893,7 @@
         "pdf-lib",
         "picomatch@4.0.7",
         "plantuml-encoder",
+        "playwright-chromium",
         "postcss-nested",
         "pptxgenjs",
         "prompts",
@@ -920,6 +922,9 @@
         "yaml",
         "yargs",
         "zod"
+      ],
+      "optionalPeers": [
+        "playwright-chromium"
       ],
       "bin": true
     },
@@ -3567,6 +3572,18 @@
     "plantuml-encoder@1.4.0": {
       "integrity": "sha512-sxMwpDw/ySY1WB2CE3+IdMuEcWibJ72DDOsXLkSmEaSzwEUaYBT6DWgOfBiHGCux4q433X6+OEFWjlVqp7gL6g=="
     },
+    "playwright-chromium@1.64.1": {
+      "integrity": "sha512-lvAzvvIRtbHaeLwl7XoUkhSNuWHKshbrYv2sjqYgLQS4SsTTwgSTlg9BwU5LeGxYkHxBXTnKtNDEQdZSOj/01g==",
+      "dependencies": [
+        "playwright-core"
+      ],
+      "scripts": true,
+      "bin": true
+    },
+    "playwright-core@1.64.1": {
+      "integrity": "sha512-BC4s8y6SEVA6Q1rSxZTto8hI1KUI3xXlHGZgvGqP4IqPdI/a6FX9H29IDNz7vKo9l21b6LfYosScPL6M3xxyDQ==",
+      "bin": true
+    },
     "points-on-curve@0.2.0": {
       "integrity": "sha512-0mYKnYYe9ZcqMCWhUjItv/oHjvgEsfKvnUTg8sAtnHr3GVy7rGkXCb6d5cSyqrWqL4k81b9CPg3urd+T7aop3A=="
     },
@@ -4378,6 +4395,7 @@
         "npm:@slidev/cli@53",
         "npm:@slidev/theme-default@latest",
         "npm:@slidev/theme-seriph@latest",
+        "npm:playwright-chromium@^1.64.1",
         "npm:vue@^3.5.33"
       ]
     }

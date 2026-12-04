@@ -1,0 +1,6 @@
+{
+  "allowScripts": {
+    "allow": [],
+    "deny": ["npm:fsevents@2.3.3", "npm:playwright-chromium@1.64.1"]
+  }
+}

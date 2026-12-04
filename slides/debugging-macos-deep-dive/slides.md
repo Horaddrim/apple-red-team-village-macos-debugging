@@ -24,7 +24,7 @@ class: text-center
 # Debugging macOS
 
 <div class="mt-14 text-sm tracking-wide op-70">
-  Igor Franca &nbsp;·&nbsp; Apple Red Team Village - MTS 12026 HE<span class="blink">_</span>
+  Igor Franca<span class="blink">_</span>
 </div>
 
 <style>
@@ -67,7 +67,7 @@ layoutClass: gap-12
 
 # só relembrando Mach traps vs syscalls
 
-<div class="text-sm op-60 -mt-3 mb-5">mesma instrução, mesmo kernel — o que muda é o sinal de <code>x16</code></div>
+<div class="text-sm op-60 -mt-3 mb-5">mesma instrução, mesmo kernel — o que muda é o sinal no registrador <code>x16</code></div>
 
 <div class="recap">
 
@@ -138,33 +138,166 @@ mention that this is also why the parameter names are so terse.
 -->
 
 ---
-clicks: 5
+layout: center
+class: text-center
 ---
-
-<div class="relative w-full" style="height: 430px">
-
-<div
-  v-motion
-  :initial="{ y: 170 }"
-  :enter="{ y: 170 }"
-  :click-1="{ y: 0, transition: { duration: 650 } }"
-  class="absolute top-0 left-0 w-full text-center"
->
 
 # ta, primeiro, que p***a é um debugger mesmo?
 
+<!--
+Beat de respiro. Só a pergunta, sem nada em volta.
+
+The whole talk is the answer to this, and the point of leaving it alone on a
+slide is to let the audience notice they cannot actually answer it. Everyone has
+used a debugger; almost nobody can say what it does mechanically.
+
+Ask it out loud, wait, then advance. The next slide is the embarrassingly simple
+version of the answer.
+-->
+
+---
+clicks: 4
+---
+
+# no fundo, o plano é esse
+
+<div class="text-sm op-60 -mt-3 mb-6">dois processos — e quatro passos quase ofensivos de tão simples</div>
+
+<div class="plan">
+
+<div class="pbox blue">
+  <div class="pname">debugger</div>
+  <div class="pwho">o nosso processo &nbsp;·&nbsp; <code>hddb</code></div>
 </div>
+
+<div class="pmid">
+  <div class="plabel">task port</div>
+  <div class="pshaft">&#9472;&#9472;&#9472;&#9472;&#9472;&#9472;&#9654;</div>
+  <div class="plabel dim">read &nbsp;·&nbsp; write &nbsp;·&nbsp; brk</div>
+</div>
+
+<div class="pbox grey">
+  <div class="pname">target</div>
+  <div class="pwho">o alvo &nbsp;·&nbsp; não colabora em nada</div>
+</div>
+
+</div>
+
+<v-clicks>
+
+- pegar um **task port**
+- criar um jeito de **ler e escrever** na memória do processo remoto
+- colocar **breakpoints**
+- **profit??**
+
+</v-clicks>
+
+<style>
+.plan {
+  display: grid;
+  grid-template-columns: 1fr 1.15fr 1fr;
+  align-items: center;
+  gap: 0.6rem;
+  margin-bottom: 1.6rem;
+}
+.pbox {
+  text-align: center;
+  padding: 0.85em 0.6em;
+  border: 1px solid;
+  border-radius: 2px;
+}
+.pbox.blue {
+  border-color: #3b82f6;
+  background: rgba(59, 130, 246, 0.1);
+  color: #b9d2ff;
+}
+.pbox.grey {
+  border-color: #6b7280;
+  background: rgba(107, 114, 128, 0.1);
+  color: #c9ccd1;
+}
+.pname {
+  font-size: 0.95rem;
+}
+.pwho {
+  font-size: 0.6rem;
+  opacity: 0.6;
+  margin-top: 0.35em;
+}
+.pwho code {
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font-size: inherit;
+}
+.pmid {
+  text-align: center;
+}
+.plabel {
+  font-size: 0.6rem;
+  opacity: 0.7;
+}
+.plabel.dim {
+  opacity: 0.45;
+}
+.pshaft {
+  color: #00ff41;
+  font-size: 0.85rem;
+  line-height: 1.5;
+  letter-spacing: -1px;
+}
+.slidev-layout ul > li {
+  font-size: 0.95rem;
+  margin: 0.5em 0;
+}
+</style>
+
+<!--
+A transicao. Slide de um minuto, sem demo.
+
+The diagram is deliberately stupid: two boxes. Blue is us, grey is the target,
+and grey is grey for the same reason it is grey on the mechanism slide coming up
+next — the target never runs on our behalf. It does not cooperate, it does not
+consent, it does not even know. Everything happens in our context or the
+kernel's.
+
+The arrow is the whole talk in one line: first you need a task port, and only
+then do read, write and brk become possible. Nothing above the arrow works
+without it. That is why the next two thirds of the talk are about one trap.
+
+The four bullets are the roadmap — point back at this slide later:
+  1. task port          -> task_for_pid, the entitlement fight
+  2. ler/escrever       -> mach_vm_read_overwrite / mach_vm_write
+  3. breakpoints        -> brk #0 + a Mach exception port, no ptrace
+  4. profit??           -> the joke
+
+"profit??" is Aleph One, "Smashing the Stack for Fun and Profit", Phrack 49-14,
+1996. If the room is young, say the name out loud — it is the article that
+taught most of us this stuff, and the wink is worth the two seconds.
+
+And the honest version of the joke: by the end, items 1 to 3 are all done with
+about 200 lines of C. There is no step 4. That IS step 4.
+-->
+
+---
+clicks: 4
+---
+
+# ta, primeiro, que p***a é um debugger mesmo?
+
+<div class="relative w-full" style="height: 360px">
 
 <div
   v-motion
   :initial="{ opacity: 1 }"
   :enter="{ opacity: 1 }"
-  :click-5="{ opacity: 0, transition: { duration: 350 } }"
+  :click-4="{ opacity: 0, transition: { duration: 350 } }"
   class="absolute left-0 w-full px-10 mech-list"
-  style="top: 130px"
+  style="top: 0px"
 >
 
-<v-clicks at="2">
+<v-clicks at="1">
 
 - **`DYLD_INTERPOSE`** · troca o simbolo antes da `main()` sequer executar, ou seja, nem envolve o kernel
 - **`task_for_pid()`** · pede pro kernel a task_port do PID alvo, mas via uma mach trap (id `-45`)
@@ -178,9 +311,9 @@ clicks: 5
   v-motion
   :initial="{ opacity: 0 }"
   :enter="{ opacity: 0 }"
-  :click-5="{ opacity: 1, transition: { duration: 500, delay: 250 } }"
+  :click-4="{ opacity: 1, transition: { duration: 500, delay: 250 } }"
   class="absolute left-0 w-full px-14"
-  style="top: 118px"
+  style="top: 0px"
 >
 
 <div class="fbox red">task_for_pid(mach_task_self(), pid, &amp;port)</div>
@@ -283,12 +416,14 @@ layoutClass: gap-8
 
 - **Darwin &lt; 9** · `task_for_pid()`, uid-gated <!-- <sup class="text-[#00ff41]">*</sup> -->
   - meio que era isso lol
-- **Darwin 9 → 19** · MacOs Leopard adiciona um gate:
-  - usa um daemon chamado `taskgated`, ele é hardenizado pelo SIP
+- **Darwin 9 → 14** · MacOs Leopard adiciona um gate:
+  - usa um daemon chamado `taskgated`
   - `task_for_pid-allow` · `com.apple.system-task-ports`
+- **Darwin 15 → 19** · El Capitan liga o SIP por padrão
+  - `CSR_ALLOW_TASK_FOR_PID` já no primeiro `csr.h`
 - **Darwin 20** · Big Sur quebra as task port em portas dedicadas:
   - `control > read > inspect > name`
-  - Dropa as Mach traps pra usar syscalls
+  - syscalls novas (`538`/`539`) ao lado da trap `-45`, que continua lá
 - **Darwin 21 → ??** · Monterey "granularizou" mais ainda:
   - `…system-task-ports.control` · `.read`
   - `.name.safe` · `.token.read`
@@ -360,7 +495,7 @@ clicks: 1
 
 # mas o que bloqueiou a gente?
 
-<div class="text-sm op-60 -mt-3 mb-3">mesma syscall, mesma trap,  porém entitlements diferentes</div>
+<div class="text-sm op-60 -mt-3 mb-3">mesma syscall, mesma trap, porém entitlements diferentes</div>
 
 <div class="relative w-full" style="height: 350px">
 
@@ -396,13 +531,13 @@ $ codesign -d --entitlements - /usr/bin/vmmap
 <div>
 
 ```text
-$ codesign -d --entitlements - ./mach_vm_adventures
+$ codesign -d --entitlements - ./hddb
 
-Executable=/Users/horaddrim/labs/mach_vm_adventures
+Executable=/Users/horaddrim/labs/hddb
 ```
 
 <div class="text-xs op-70 mt-3 leading-relaxed">
-  No <code>[Dict]</code>. Vazio porque não temos entitlements mesmo.
+  Nada no <code>[Dict]</code>. Vazio porque não temos entitlements mesmo.
 </div>
 
 </div>
@@ -648,7 +783,7 @@ these flags; it is told.
 clicks: 3
 ---
 
-# essa palavra muda debaixo de você
+# esse bit muda debaixo de você
 
 <div class="text-sm op-60 -mt-3 mb-4">quem escreve o <code>csflags</code> depois do <code>exec()</code></div>
 
@@ -903,14 +1038,14 @@ proc_csflags_set(p, flags);
 <div v-click="[2, 3]" class="absolute inset-0">
 
 ```text
-$ ./mach_vm_adventures write <pid> <addr> ...
+$ ./hddb write <pid> <addr> ...
 
   csflags  →  struct proc, no kernel
   vm_map   →  o que mach_vm_write alcança
 ```
 
 <div class="text-xs op-70 mt-2 leading-relaxed">
-  não tem endereço pra mirar. e é circular: pra escrever eu precisaria
+  não tem endereço pra mirar. é um problema "do ovo e da galinha": pra escrever eu precisaria
   justamente do task port que estou tentando conseguir.
 </div>
 
@@ -930,7 +1065,7 @@ task_for_pid           →  0x5 ainda
 ```
 
 <div class="text-xs op-70 mt-2 leading-relaxed">
-  um byte derruba <code>CS_RUNTIME</code>, <code>CS_FORCED_LV</code>,
+  um byte flipa <code>CS_RUNTIME</code>, <code>CS_FORCED_LV</code>,
   <code>CS_HARD</code> e <code>CS_ENFORCEMENT</code> — e não adiciona
   entitlement nenhum.
 </div>
@@ -1141,6 +1276,96 @@ it is — it changes the hardening policy around the gate.
 If asked "should I demo with SIP off?": no. You will draw conclusions that do not
 hold on anyone else's machine. Every number on these slides is SIP ON unless the
 slide says otherwise.
+-->
+
+---
+clicks: 1
+---
+
+# então, recapitulando: quem barrou a gente
+
+<div class="text-sm op-60 -mt-3 mb-3">o objetivo foi sempre o mesmo — ler e escrever na memória de outro processo</div>
+
+<div class="recap">
+
+| tentativa                       | alvo               | resultado                        | quem barrou              |
+| ------------------------------- | ------------------ | -------------------------------- | ------------------------ |
+| `DYLD_INTERPOSE`                | `target`           | hook roda antes da `main()`       | <span class="ok">—</span> nem passa pelo kernel |
+| `DYLD_INTERPOSE`                | `target-hardened`  | access denied                    | `CS_FORCED_LV`           |
+| `task_for_pid`                  | `target`           | `kr = 0` · read + write          | <span class="ok">—</span> `get-task-allow` |
+| `task_for_pid`                  | `target-hardened`  | `kr = 5`                         | AMFI · sem entitlement   |
+| `task_read` / `inspect_for_pid` | `target-hardened`  | `EPERM` · só `name` sobrevive    | AMFI · a flavor não salva |
+| `task_for_pid`                  | `launchd`          | `kr = 5`                         | AMFI · platform binary   |
+| `lldb`                          | `target-hardened`  | attach failed                    | `CS_RUNTIME`             |
+| patch no CodeDirectory          | cópia do hardened  | `lldb` e `DYLD_INSERT` voltam    | o `0x4` continua ausente |
+| `hddb break`                    | `target`           | `brk #0` · `P_TRACED = 0`        | <span class="ok">—</span> |
+
+</div>
+
+<div v-click="1" class="mt-5 text-sm">
+  <span class="op-60">sobrou uma linha sem bloqueio nenhum — e é ela que vira o
+  </span><span class="text-[#00ff41]">nosso debugger</span>
+</div>
+
+<style>
+.recap table {
+  font-size: 0.58rem;
+}
+.recap th,
+.recap td {
+  padding: 0.3em 0.7em;
+}
+.recap td:first-child,
+.recap td:nth-child(2) {
+  opacity: 0.8;
+}
+.recap tbody tr:last-child td {
+  color: #00ff41;
+  opacity: 1;
+}
+.recap .ok {
+  color: #00ff41;
+  padding-right: 0.3em;
+}
+.recap code {
+  padding: 0.05em 0.3em;
+}
+</style>
+
+<!--
+The recap. Everything before this slide was one attempt after another at the
+same goal; this is the scoreboard, and it exists so the last row lands.
+
+Read it as three groups, not nine rows:
+
+  1. The two DYLD_INTERPOSE rows. Nothing to do with the kernel — the hook is
+     installed before main() runs. It works on target and dies on
+     target-hardened, and what kills it is CS_FORCED_LV, NOT CS_RESTRICT. That
+     correction matters: I said the opposite earlier in the lab, and section 11
+     of the notes has the retraction. Library validation refuses the insert.
+
+  2. The four task port rows. Same trap, three targets, and the flavor does not
+     save you: control, read and inspect all fail identically against a hardened
+     target. task_name_for_pid survives, and a name port gives you neither read
+     nor write, so surviving is worthless. vmmap wins on entitlements alone. All
+     four flavors re-measured with SIP on — identical, cell for cell.
+
+  3. lldb and the CodeDirectory patch. lldb is refused on target-hardened
+     because CS_RUNTIME is actually enforced now. Clearing that one bit in a
+     COPY of the binary brings lldb and dyld insertion back and still passes
+     codesign --verify — but task_for_pid still returns 0x5, because the
+     entitlement gate is a separate gate. Two locks, two keys. Adhoc signing
+     only; say so before someone asks.
+
+Then the last row, which is where we are going: our own tool, on a process we
+are allowed to touch, doing the one thing lldb cannot do without announcing
+itself — a breakpoint with P_TRACED still zero. Nothing in the "quem barrou"
+column, because there is nothing left to block.
+
+Every number here is with SIP ON. If asked: yes, I re-ran the whole list after
+csrutil enable, and the notes say which rows moved.
+
+Next: iOS, one minute, then the final demo — ./demo.sh, item 9.
 -->
 
 ---
