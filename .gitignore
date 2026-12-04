@@ -12,6 +12,7 @@
 
 .DS_Store
 
-/mach_exc.h
-/mach_excServer.c
-/mach_excUser.c
+/gen/
+/mach_exc*
+
+/tools/

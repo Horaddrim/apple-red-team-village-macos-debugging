@@ -456,7 +456,7 @@ task_for_pid(...): (os/kern) failure (0x5). It is blue because it is the kernel
 saying no. Do not explain why yet; that is the next slide's question.
 
 The static-binary demo (nm / otool / disarm, demo.sh d2) is cut for this event.
-If asked how the offset was found, notes.txt sections 1-6.
+If asked how the offset was found, docs/notes.txt sections 1-6.
 -->
 
 ---
@@ -625,7 +625,7 @@ clicks: 4
 </div>
 
 <div class="xnusrc mt-10">
-  <code>xnu-792 · 1228 · 2782 · 3247 · 4903 · 7195 · 8019</code> &nbsp;·&nbsp; notes.txt §22–23
+  <code>xnu-792 · 1228 · 2782 · 3247 · 4903 · 7195 · 8019</code> &nbsp;·&nbsp; docs/notes.txt §22–23
 </div>
 
 <style>
@@ -685,7 +685,7 @@ clicks: 4
 
 <!--
 Four beats, two stations per click. Every station was checked against an xnu
-release tag (notes.txt sections 22-23), not memory.
+release tag (docs/notes.txt sections 22-23), not memory.
 
 1. The gate is born. Tiger (xnu-792): task_for_pid works if you are the same
    uid, or root. That is all. Leopard (xnu-1228) adds task_for_pid_posix_check
@@ -697,7 +697,7 @@ release tag (notes.txt sections 22-23), not memory.
 2. SIP. The code ships in Yosemite (xnu-2782, csr.h) but switched off:
    csr_allow_all = 1 unless you boot with rootless=1. El Capitan (xnu-3247)
    flips the default. CSR_ALLOW_TASK_FOR_PID is bit 2 of the very first csr.h.
-   Measured today (sip_research.md): that bit alone, via `csrutil enable
+   Measured today (docs/sip_research.md): that bit alone, via `csrutil enable
    --without debug`, gives root every task port, launchd included, and lets
    Apple's entitled lldb attach to a hardened target even as a normal user. It
    never helps an unentitled tool like ours.
@@ -1070,7 +1070,7 @@ task_for_pid           →  0x5 ainda
 
 ```text
 $ codesign -s - -f -o runtime \
-    --entitlements get-task-allow.plist th-gta
+    --entitlements src/get-task-allow.plist th-gta
 
 csflags   0x22010005
           CS_RUNTIME + CS_GET_TASK_ALLOW
@@ -1245,7 +1245,7 @@ clicks: 1
 The methodology slide, and the answer to two questions this audience will ask:
 "e se eu usar sudo?" and "e se eu desligar o SIP?". Everything on it comes out
 of one script: ./sip_matrix.sh as the user, then sudo ./sip_matrix.sh. Full
-tables in sip_research.md, raw output in results/, and the five-row version of
+tables in docs/sip_research.md, raw output in results/, and the five-row version of
 this table (csflags and dyld as rows) is in the backup section.
 
 How this table exists: the lab was first set up with SIP DISABLED, which is how
@@ -1432,7 +1432,7 @@ same target, first with lldb, then with hddb.
 
 If asked what it cannot do: it is one-shot. Re-arming needs a hardware single
 step (ARM_DEBUG_STATE64) to get past the restored instruction. Also
-single-threaded and no symbols. notes.txt section 19.
+single-threaded and no symbols. docs/notes.txt section 19.
 -->
 
 ---
@@ -1867,7 +1867,7 @@ wants an Apple signature or a valid provisioning profile. So this technique gets
 the process running; it does not get you arbitrary signing.
 
 VERIFIED: author, function names and the entitlement string were read off the
-article, not from memory. It is Samuel Groß, not Ivan Fratric - notes.txt had
+article, not from memory. It is Samuel Groß, not Ivan Fratric - docs/notes.txt had
 that wrong for a while.
 -->
 
@@ -1895,7 +1895,7 @@ csflags bit behind it). The Mach message: mach_vm_read, mach_vm_write and the
 exception reply are all messages to a port.
 
 Second line: lldb's way works too, but it is a choice, and it is the choice the
-anti-debug looks for. The four points in demo.txt, one more time if there is
+anti-debug looks for. The four points in docs/demo.txt, one more time if there is
 time: task port + trap + message; one bit decides (with SIP on, root does not
 help); a weaker flavor does not help, entitlements do; ptrace is optional.
 -->
@@ -2266,7 +2266,7 @@ the debrief table.
 
 # SIP completo: as cinco medições
 
-<div class="text-sm op-60 -mt-3 mb-4">a versão longa do slide do SIP — <code>results/</code> e <code>sip_research.md</code></div>
+<div class="text-sm op-60 -mt-3 mb-4">a versão longa do slide do SIP — <code>results/</code> e <code>docs/sip_research.md</code></div>
 
 <div class="sipt">
 
@@ -2308,7 +2308,7 @@ the debrief table.
 <!--
 Backup for the SIP slide: the same three configurations with the csflags and
 dyld rows that the main slide folds into its footer. Every cell is in
-results/sip-{on,custom,off}-{user,root}.txt; sip_research.md has the
+results/sip-{on,custom,off}-{user,root}.txt; docs/sip_research.md has the
 four-target version and the reasoning.
 
 The point of rows 3 and 4: --without debug does NOT touch csflags, so the dyld
@@ -2372,5 +2372,5 @@ boundary. Zero hits means those paths do not go through the interposable
 xpc_pipe_routine - not that libxpc never calls it internally. The breakpoint
 column (./xpc_paths.sh --lldb) answers that one.
 
-notes.txt section 25 has the full write-up.
+docs/notes.txt section 25 has the full write-up.
 -->
