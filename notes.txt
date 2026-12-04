@@ -1194,3 +1194,75 @@ STILL NOT VERIFIED
 Slide fixed: the range is now split into Darwin 9 -> 14 (taskgated) and
 Darwin 15 -> 19 (SIP on by default, CSR_ALLOW_TASK_FOR_PID). The Big Sur line
 now says the new syscalls sit next to the -45 trap.
+
+
+--------------------------------------------------------------------------------
+23. HISTORY CHECK, PART 2 - THE TIMELINE SLIDE, STATION BY STATION
+--------------------------------------------------------------------------------
+
+The "de onde veio esse portão" slide replaced "por baixo dos panos". Every
+station was checked against an xnu release tag on 2026-12-04. This resolves the
+"still not verified" list at the end of section 22.
+
+    xnu-792          10.4   Tiger
+    xnu-4570.1.46    10.13  High Sierra
+    xnu-4903.221.2   10.14  Mojave
+    xnu-8019.41.5    12     Monterey
+    xnu-8792.41.9    13     Ventura
+
+TIGER (Darwin 8) - THE ONLY GATE IS uid
+---------------------------------------
+xnu-792 bsd/vm/vm_unix.c, task_for_pid(): allowed if the caller has the same
+uid AND ruid as the target, or is root (suser). Nothing else.
+
+LEOPARD (Darwin 9) - taskgated, CONFIRMED
+-----------------------------------------
+xnu-1228 bsd/vm/vm_unix.c, task_for_pid(), in order:
+
+    task_for_pid_posix_check(p)                 new in Leopard
+    if not root and the target has a task access port:
+        check_task_access(tfpport, ...)         "Call up to the task access server"
+    mac_proc_check_get_task(cred, p)            MAC hook, CONFIG_MACF
+
+The string "taskgated" is not in xnu-1228. Later xnu (by 6153) names the same
+upcall __KERNEL_WAITING_ON_TASKGATED_CHECK_ACCESS_UPCALL__, which is what
+identifies the task access server as taskgated. mac_proc_check_get_task is the
+same hook the mechanism slide shows today: it has been there since Leopard.
+
+task_for_pid-allow is still unverified. taskgated checked it in userspace, and
+the string is nowhere in xnu.
+
+MOJAVE (Darwin 18) - HARDENED RUNTIME
+-------------------------------------
+osfmk/kern/cs_blobs.h:
+    xnu-4570.1.46    no CS_RUNTIME
+    xnu-4903.221.2   #define CS_RUNTIME 0x00010000  /* Apply hardened runtime policies */
+
+The old history slide never mentioned this, but the whole talk turns on it.
+
+BIG SUR (Darwin 20) - FLAVORS
+-----------------------------
+osfmk/mach/mach_types.h:
+    xnu-6153.11.26   no TASK_FLAVOR_*
+    xnu-7195         TASK_FLAVOR_CONTROL READ INSPECT NAME
+
+Same release as syscalls 538/539 (section 22).
+
+MONTEREY (Darwin 21) - ONLY .control HOLDS
+------------------------------------------
+The old slide credited Monterey with .control, .read, .name.safe and
+.token.read. The enforcement lives in AMFI, which is closed source, so the only
+open-source evidence is xnu's own test entitlements,
+tests/task_for_pid_entitlement.plist:
+
+    xnu-7195   com.apple.system-task-ports
+    xnu-8019   com.apple.system-task-ports, .system-task-ports.control
+    xnu-8792   same as 8019
+
+bsd/kern/kern_proc.c checks "com.apple.system-task-ports.name.safe" on main,
+but not at 7195, 8019 or 8792. So .name.safe is later than Ventura, and
+.read / .token.read have no date here. .read is on vmmap today (section 9,
+measured).
+
+The timeline shows only ".control" at Monterey, and the slide's notes list the
+rest as undated.

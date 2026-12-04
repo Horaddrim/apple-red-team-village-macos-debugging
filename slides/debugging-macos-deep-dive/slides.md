@@ -64,80 +64,6 @@ layoutClass: gap-12
 </v-clicks>
 
 ---
-
-# só relembrando Mach traps vs syscalls
-
-<div class="text-sm op-60 -mt-3 mb-5">mesma instrução, mesmo kernel — o que muda é o sinal no registrador <code>x16</code></div>
-
-<div class="recap">
-
-|               | Mach trap         | BSD syscall            | rotina MIG                  |
-| ------------- | ----------------- | ---------------------- | --------------------------- |
-| exemplo       | `task_for_pid()`  | `task_read_for_pid()`  | `mach_vm_read()`            |
-| `x16`         | `-45`             | `539`                  | —                           |
-| entrada       | `svc #0x80`       | `svc #0x80`            | `mach_msg()` → trap `-31`   |
-| declarado em  | `mach_traps.h`    | `syscalls.master`      | `.defs` + `mig(1)`          |
-
-</div>
-
-<div class="xnusrc">
-  <code>osfmk/mach/mach_traps.h</code> &nbsp;·&nbsp;
-  <code>bsd/kern/syscalls.master</code> &nbsp;·&nbsp;
-  <code>osfmk/mach/mach_vm.defs</code>
-</div>
-
-<div class="mt-7 text-xs op-70 leading-relaxed">
-  <code>mach_vm.defs</code> &nbsp;·&nbsp; 627 linhas
-  &nbsp;→&nbsp; <span class="text-[#00ff41]">11.058</span> linhas de C geradas
-  &nbsp;<span class="op-60">(User.c + Server.c + header)</span>
-</div>
-
-<style>
-.recap table {
-  font-size: 0.72rem;
-}
-.recap th,
-.recap td {
-  padding: 0.4em 0.75em;
-}
-.recap td:first-child {
-  opacity: 0.6;
-}
-</style>
-
-<!--
-Recap slide, sets up everything after it.
-
-The punchline is that a Mach trap and a BSD syscall are the SAME instruction.
-Verified live with lldb:
-
-  task_for_pid          mov x16, #-0x2d    (-45)   svc #0x80
-  task_read_for_pid     mov x16, #0x21b    (539)   svc #0x80
-  task_inspect_for_pid  mov x16, #0x21a    (538)   svc #0x80
-
-Identical svc. The kernel looks at the SIGN of x16: negative indexes the Mach
-trap table, positive indexes the BSD syscall table. That is the entire
-distinction people make such a fuss about.
-
-MIG is a different animal — it is not a trap at all. A MIG routine is a message
-send over a port. The generated client stub packs the arguments into a
-mach_msg_header_t and calls mach_msg(), and mach_msg itself is what eventually
-traps (mach_msg_trap is -31, mach_msg2_trap is -47).
-
-The codegen number is the thing to dwell on. mig(1) ships at /usr/bin/mig
-(bootstrap_cmds-138) and the .defs files are right there in the SDK:
-
-  mig -user mach_vmUser.c -server mach_vmServer.c \
-      -header mach_vm.h /path/to/mach/mach_vm.defs
-
-  627 lines in  ->  5310 User.c + 4239 Server.c + 1509 header = 11058 lines out
-
-Nobody hand-writes Mach IPC. That is why the signatures in the SDK headers look
-the way they do — they are generated, not designed for humans. Good moment to
-mention that this is also why the parameter names are so terse.
--->
-
----
 layout: center
 class: text-center
 ---
@@ -257,8 +183,8 @@ clicks: 4
 A transicao. Slide de um minuto, sem demo.
 
 The diagram is deliberately stupid: two boxes. Blue is us, grey is the target,
-and grey is grey for the same reason it is grey on the mechanism slide coming up
-next — the target never runs on our behalf. It does not cooperate, it does not
+and grey is grey for the same reason it is grey on the map and the mechanism
+slide that follow — the target never runs on our behalf. It does not cooperate, it does not
 consent, it does not even know. Everything happens in our context or the
 kernel's.
 
@@ -278,6 +204,41 @@ taught most of us this stuff, and the wink is worth the two seconds.
 
 And the honest version of the joke: by the end, items 1 to 3 are all done with
 about 200 lines of C. There is no step 4. That IS step 4.
+-->
+
+---
+clicks: 5
+---
+
+# o mapa
+
+<div class="text-sm op-60 -mt-3 mb-2">quem mais pega um task port — e quem deixa</div>
+
+<div class="mx-auto" style="width: 86%">
+<DebugMap :step="$clicks" />
+</div>
+
+<div v-click="5" class="text-sm">
+  <span class="op-60">todo caminho pelo kernel bate na mesma caixa — </span><span class="text-[#00ff41]">o resto da talk é abrir ela</span>
+</div>
+
+<!--
+The map of the whole talk, as a skeleton. The box in the middle is a question
+mark on purpose: the recap shows this same map with the box filled in.
+
+Four ways to get at another process, one per click:
+  1. lldb (amber) - debugserver: ptrace plus a task port.
+  2. vmmap (grey) - Apple's own tool. Only a task port, and a wall of
+     entitlements. It comes back on "mas o que bloqueiou a gente?".
+  3. hddb (green) - ours. A task port plus an exception port. No ptrace.
+  4. DYLD_INTERPOSE (dashed) - not a debugger at all. dyld swaps a symbol
+     before main() and never asks the kernel's gate.
+
+Click 5: every path through the kernel hits the same box. Do not say what is
+in it yet.
+
+Frida is not on the map because its path was never measured for this talk. If
+asked, say exactly that.
 -->
 
 ---
@@ -402,91 +363,34 @@ the flavor hierarchy from the next slide is already visible in the signature.
 -->
 
 ---
-layout: two-cols-header
-layoutClass: gap-8
----
-
-# por baixo dos panos
-
-<div class="text-sm op-60 -mt-3 mb-4">o "encanamento" Mach + MIG que tudo depende, do Frida ao LLDB</div>
-
-::left::
-
-<v-clicks depth="2">
-
-- **Darwin &lt; 9** · `task_for_pid()`, uid-gated <!-- <sup class="text-[#00ff41]">*</sup> -->
-  - meio que era isso lol
-- **Darwin 9 → 14** · MacOs Leopard adiciona um gate:
-  - usa um daemon chamado `taskgated`
-  - `task_for_pid-allow` · `com.apple.system-task-ports`
-- **Darwin 15 → 19** · El Capitan liga o SIP por padrão
-  - `CSR_ALLOW_TASK_FOR_PID` já no primeiro `csr.h`
-- **Darwin 20** · Big Sur quebra as task port em portas dedicadas:
-  - `control > read > inspect > name`
-  - syscalls novas (`538`/`539`) ao lado da trap `-45`, que continua lá
-- **Darwin 21 → ??** · Monterey "granularizou" mais ainda:
-  - `…system-task-ports.control` · `.read`
-  - `.name.safe` · `.token.read`
-
-</v-clicks>
-
-::right::
-
-```c {1-4|6-13}
-/* mach_traps.h — filed under "Obsolete interfaces." */
-kern_return_t task_for_pid(
-    mach_port_name_t target_tport,
-    int pid, mach_port_name_t *t);
-
-/* syscalls.master — 538 / 539, no public header */
-int task_inspect_for_pid(
-    mach_port_name_t target_tport,
-    int pid, mach_port_name_t *t);
-
-int task_read_for_pid(
-    mach_port_name_t target_tport,
-    int pid, mach_port_name_t *t);
-```
-
-<div class="xnusrc">
-  <code>osfmk/mach/mach_traps.h</code> &nbsp;·&nbsp;
-  <code>bsd/kern/syscalls.master</code>
-</div>
-
-<!-- <div class="abs-bl m-6 text-xs op-50">
-  <span class="text-[#00ff41]">*</span> também existiam outras Mach APIs como a processor_set_tasks()
-</div> -->
-
-<style>
-/* Scoped to the ul, not .col-left: .col-left is the layout component's
-   element and never receives this slide's scope id. */
-.col-left ul {
-  font-size: 0.78rem;
-  line-height: 1.45;
-}
-.col-left ul > li {
-  margin: 0.26em 0;
-}
-.col-left ul ul > li {
-  margin: 0.12em 0;
-  font-size: 0.95em;
-  opacity: 0.9;
-}
-</style>
-
----
-layout: center
-class: text-center
----
 
 # talk is cheap
 
-<!--
-TODO: content.
+<div class="text-sm op-60 -mt-3 mb-4">lendo a senha da memória de outro processo — e o mesmo comando no hardened</div>
 
-Suggested: the "show me the code" slide — the smallest possible program that
-acquires a task port, so the audience sees there is no magic, just a trap and
-a port right.
+<DemoClip cast="d4-reveal.cast" kind="hddb" banner="hddb read · task_for_pid + mach_vm_read" />
+
+<div class="text-xs op-60 mt-3">
+  repara: a senha em claro &nbsp;·&nbsp; depois, no hardened:
+  <span class="text-[#3b82f6]">(os/kern) failure (0x5)</span>
+</div>
+
+<!--
+"Talk is cheap, show me the code": the first time the audience watches a task
+port do something. One clip, two halves - ./reveal_password.sh, then
+./reveal_password.sh "" target-hardened (demo.sh d4 then d5).
+
+First half: the script computes the address (__const offset plus the live
+__TEXT base), then hddb read pulls 40 bytes out of the running target and XORs
+them with "azeroth": amindneedsbookslikeaswordneedsawhetstone. The target never
+runs on our behalf.
+
+Second half: same command against target-hardened:
+task_for_pid(...): (os/kern) failure (0x5). It is blue because it is the kernel
+saying no. Do not explain why yet; that is the next slide's question.
+
+The static-binary demo (nm / otool / disarm, demo.sh d2) is cut for this event.
+If asked how the offset was found, notes.txt sections 1-6.
 -->
 
 ---
@@ -622,9 +526,131 @@ Beat 2 — click. Now the mechanism, live. Breakpoint on task_for_pid lands on t
 libSystem stub, which IS the trap: mov x16, #-45 then svc #0x80. That is the -45
 from the earlier slide, in real ARM64, three instructions long.
 
+This is where the x16 point lands, now that the trap/syscall table is out of
+the opening (it is in backup): the kernel looks at the SIGN of x16. Negative
+indexes the Mach trap table, positive the BSD syscall table -
+task_read_for_pid is mov x16, #539 with the same svc #0x80.
+
 Demo note: run ./lldb_trap_demo.sh here. si, si, finish, register read x0.
 Run it twice — once against target, once against target-hardened — and the only
 thing that changes is x0.
+-->
+
+---
+clicks: 4
+---
+
+# de onde veio esse portão
+
+<div class="text-sm op-60 -mt-3 mb-8">o gate do <code>task_for_pid</code>, release a release</div>
+
+<div class="tl">
+
+<div class="tl-st" v-click="1"><div class="tl-d">Darwin 8</div><div class="tl-dot" /><div class="tl-n">Tiger · 2005</div><div class="tl-w">mesmo uid ou root</div></div>
+<div class="tl-st" v-click="1"><div class="tl-d">Darwin 9</div><div class="tl-dot" /><div class="tl-n">Leopard · 2007</div><div class="tl-w">upcall pro <code>taskgated</code></div></div>
+<div class="tl-st" v-click="2"><div class="tl-d">Darwin 14</div><div class="tl-dot" /><div class="tl-n">Yosemite · 2014</div><div class="tl-w">SIP chega, desligado</div></div>
+<div class="tl-st" v-click="2"><div class="tl-d">Darwin 15</div><div class="tl-dot" /><div class="tl-n">El Capitan · 2015</div><div class="tl-w">SIP ligado por padrão</div></div>
+<div class="tl-st" v-click="3"><div class="tl-d">Darwin 18</div><div class="tl-dot" /><div class="tl-n">Mojave · 2018</div><div class="tl-w">hardened runtime</div></div>
+<div class="tl-st" v-click="3"><div class="tl-d">Darwin 20</div><div class="tl-dot" /><div class="tl-n">Big Sur · 2020</div><div class="tl-w">flavors + syscalls <code>538</code>/<code>539</code></div></div>
+<div class="tl-st" v-click="4"><div class="tl-d">Darwin 21</div><div class="tl-dot" /><div class="tl-n">Monterey · 2021</div><div class="tl-w">entitlement <code>.control</code></div></div>
+<div class="tl-st now" v-click="4"><div class="tl-d">Darwin 25</div><div class="tl-dot" /><div class="tl-n">macOS 26 · hoje</div><div class="tl-w">a trap <code>-45</code> continua lá</div></div>
+
+</div>
+
+<div class="xnusrc mt-10">
+  <code>xnu-792 · 1228 · 2782 · 3247 · 4903 · 7195 · 8019</code> &nbsp;·&nbsp; notes.txt §22–23
+</div>
+
+<style>
+.tl {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 0.3rem;
+}
+.tl::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 32px;
+  height: 1px;
+  background: var(--matrix-green-dim);
+}
+.tl-st {
+  position: relative;
+  text-align: center;
+}
+.tl-d {
+  height: 22px;
+  font-size: 0.66rem;
+  color: var(--matrix-green);
+}
+.tl-dot {
+  width: 10px;
+  height: 10px;
+  margin: 5px auto 10px;
+  border-radius: 50%;
+  background: var(--matrix-green);
+  box-shadow: 0 0 8px rgba(0, 255, 65, 0.6);
+}
+.tl-st.now .tl-dot {
+  background: #3b82f6;
+  box-shadow: 0 0 10px rgba(59, 130, 246, 0.8);
+}
+.tl-n {
+  font-size: 0.6rem;
+  opacity: 0.7;
+}
+.tl-w {
+  margin-top: 0.4em;
+  font-size: 0.64rem;
+  line-height: 1.45;
+  color: var(--matrix-green);
+}
+.tl-w code {
+  padding: 0;
+  border: none;
+  background: none;
+  font-size: inherit;
+}
+</style>
+
+<!--
+Four beats, two stations per click. Every station was checked against an xnu
+release tag (notes.txt sections 22-23), not memory.
+
+1. The gate is born. Tiger (xnu-792): task_for_pid works if you are the same
+   uid, or root. That is all. Leopard (xnu-1228) adds task_for_pid_posix_check
+   and, for non-root callers, an upcall to the target's task access server -
+   taskgated. xnu-1228 calls it check_task_access; later xnu names the upcall
+   __KERNEL_WAITING_ON_TASKGATED_CHECK_ACCESS_UPCALL__. Leopard also adds the
+   MAC hook mac_proc_check_get_task, the same one on the mechanism slide.
+
+2. SIP. The code ships in Yosemite (xnu-2782, csr.h) but switched off:
+   csr_allow_all = 1 unless you boot with rootless=1. El Capitan (xnu-3247)
+   flips the default. CSR_ALLOW_TASK_FOR_PID is bit 2 of the very first csr.h -
+   SIP was about task_for_pid from day one.
+
+3. Hardened runtime and flavors. CS_RUNTIME (0x10000) first appears in Mojave
+   (xnu-4903); it is absent in High Sierra. Big Sur (xnu-7195) splits the task
+   port into flavors - TASK_FLAVOR_CONTROL, READ, INSPECT, NAME - and adds
+   syscalls 538/539 next to the trap.
+
+4. Entitlements, and today. com.apple.system-task-ports.control shows up in
+   xnu's own test entitlements at Monterey (xnu-8019); Big Sur's tests only use
+   the bare com.apple.system-task-ports. The enforcement lives in AMFI, which is
+   closed source, so that is the best date open source gives. And today, on
+   macOS 26: task_for_pid is still mov x16, #-45 / svc #0x80. Nothing was ever
+   dropped. Every release added a layer.
+
+The x16 sign point lands here if it has not already: negative x16 indexes the
+Mach trap table, positive indexes the BSD syscall table. Same svc.
+
+Left off the slide because unverified: when task_for_pid-allow appeared
+(taskgated checked it in userspace, nothing in xnu), and the dates of the .read,
+.name.safe and .token.read suffixes. .read is on vmmap today (measured), but
+there is no release date for it.
 -->
 
 ---
@@ -1175,89 +1201,38 @@ clicks: 1
 
 # então, recapitulando: quem barrou a gente
 
-<div class="text-sm op-60 -mt-3 mb-3">o objetivo foi sempre o mesmo — ler e escrever na memória de outro processo</div>
+<div class="text-sm op-60 -mt-3 mb-2">o mesmo mapa, com a caixa aberta — cada caminho tem um bit que decide</div>
 
-<div class="recap">
-
-| tentativa                       | alvo               | resultado                        | quem barrou              |
-| ------------------------------- | ------------------ | -------------------------------- | ------------------------ |
-| `DYLD_INTERPOSE`                | `target`           | hook roda antes da `main()`       | <span class="ok">—</span> nem passa pelo kernel |
-| `DYLD_INTERPOSE`                | `target-hardened`  | access denied                    | `CS_FORCED_LV`           |
-| `task_for_pid`                  | `target`           | `kr = 0` · read + write          | <span class="ok">—</span> `get-task-allow` |
-| `task_for_pid`                  | `target-hardened`  | `kr = 5`                         | AMFI · sem entitlement   |
-| `task_read` / `inspect_for_pid` | `target-hardened`  | `EPERM` · só `name` sobrevive    | AMFI · a flavor não salva |
-| `task_for_pid`                  | `launchd`          | `kr = 5`                         | AMFI · platform binary   |
-| `lldb`                          | `target-hardened`  | attach failed                    | `CS_RUNTIME`             |
-| patch no CodeDirectory          | cópia do hardened  | `lldb` e `DYLD_INSERT` voltam    | o `0x4` continua ausente |
-| `hddb break`                    | `target`           | `brk #0` · `P_TRACED = 0`        | <span class="ok">—</span> |
-
+<div class="mx-auto" style="width: 86%">
+<DebugMap full />
 </div>
 
-<div v-click="1" class="mt-5 text-sm">
-  <span class="op-60">sobrou uma linha sem bloqueio nenhum — e é ela que vira o
-  </span><span class="text-[#00ff41]">nosso debugger</span>
+<div v-click="1" class="text-sm">
+  <span class="op-60">no alvo que deixa (</span><code>0x4</code><span class="op-60">), </span><span class="text-[#e7c44d]">lldb</span><span class="op-60"> e </span><span class="text-[#00ff41]">hddb</span><span class="op-60"> passam — mas só um acende o </span><code>P_TRACED</code>
 </div>
-
-<style>
-.recap table {
-  font-size: 0.58rem;
-}
-.recap th,
-.recap td {
-  padding: 0.3em 0.7em;
-}
-.recap td:first-child,
-.recap td:nth-child(2) {
-  opacity: 0.8;
-}
-.recap tbody tr:last-child td {
-  color: #00ff41;
-  opacity: 1;
-}
-.recap .ok {
-  color: #00ff41;
-  padding-right: 0.3em;
-}
-.recap code {
-  padding: 0.05em 0.3em;
-}
-</style>
 
 <!--
-The recap. Everything before this slide was one attempt after another at the
-same goal; this is the scoreboard, and it exists so the last row lands.
+The recap, as the opening map with the box filled in. The nine-row table that
+used to be here is in the backup section after "obrigado!" - pull it up if
+someone asks about a specific row.
 
-Read it as three groups, not nine rows:
+Read it path by path, pointing at the bit in the box:
+  lldb            CS_RUNTIME on the target refuses the debugger, even though
+                  debugserver is entitled ("e o lldb?").
+  vmmap           passes on entitlements alone; a weaker flavor does not help
+                  an unentitled tool ("mas o que bloqueiou a gente?").
+  hddb            needs 0x4 CS_GET_TASK_ALLOW on the target. Present on
+                  target, absent on target-hardened.
+  DYLD_INTERPOSE  never asks the kernel, but dyld reads CS_FORCED_LV and
+                  refuses the insert.
+  SIP             not a gate. It changes what AMFI derives at exec (the SIP
+                  slide).
 
-  1. The two DYLD_INTERPOSE rows. Nothing to do with the kernel — the hook is
-     installed before main() runs. It works on target and dies on
-     target-hardened, and what kills it is CS_FORCED_LV, NOT CS_RESTRICT. That
-     correction matters: I said the opposite earlier in the lab, and section 11
-     of the notes has the retraction. Library validation refuses the insert.
+Click 1, the bridge into the climax: on a target that allows it, lldb and hddb
+both get in. The difference is not whether they pass the gate but what they
+leave behind. Only one of them lights P_TRACED.
 
-  2. The four task port rows. Same trap, three targets, and the flavor does not
-     save you: control, read and inspect all fail identically against a hardened
-     target. task_name_for_pid survives, and a name port gives you neither read
-     nor write, so surviving is worthless. vmmap wins on entitlements alone. All
-     four flavors re-measured with SIP on — identical, cell for cell.
-
-  3. lldb and the CodeDirectory patch. lldb is refused on target-hardened
-     because CS_RUNTIME is actually enforced now. Clearing that one bit in a
-     COPY of the binary brings lldb and dyld insertion back and still passes
-     codesign --verify — but task_for_pid still returns 0x5, because the
-     entitlement gate is a separate gate. Two locks, two keys. Adhoc signing
-     only; say so before someone asks.
-
-Then the last row, which is where we are going: our own tool, on a process we
-are allowed to touch, doing the one thing lldb cannot do without announcing
-itself — a breakpoint with P_TRACED still zero. Nothing in the "quem barrou"
-column, because there is nothing left to block.
-
-Every number here is with SIP ON. If asked: yes, I re-ran the whole list after
-csrutil enable, and the notes say which rows moved.
-
-Next: our own debugger. The mechanism, then lldb and hddb back to back, then
-the debrief table.
+Every number here is SIP ON.
 -->
 
 ---
@@ -1266,7 +1241,7 @@ clicks: 4
 
 # o nosso debugger: hddb
 
-<div class="text-sm op-60 -mt-3 mb-4">a linha que sobrou do recap — um task port e uma mensagem Mach</div>
+<div class="text-sm op-60 -mt-3 mb-4">o caminho verde do mapa — um task port e uma mensagem Mach</div>
 
 <div class="hbox ours">hddb &nbsp;·&nbsp; <code>task_for_pid</code> + <code>task_set_exception_ports(EXC_MASK_BREAKPOINT)</code></div>
 
@@ -1340,8 +1315,8 @@ clicks: 4
 </style>
 
 <!--
-The climax starts here. The recap's last row was the only attempt nothing
-blocked; this slide is what that row actually does.
+The climax starts here: the green path on the map, up close. The recap ended
+on "only one of them lights P_TRACED"; this slide shows why.
 
 Colours from here to the end of the talk: green is our debugger, blue is the
 kernel, grey is the target, amber is lldb and ptrace.
@@ -1977,4 +1952,254 @@ class: text-center
 
 <!--
 Fim. Deixa esse slide no ar durante o Q&A — os links ficam visíveis.
+-->
+
+---
+layout: center
+class: text-center
+---
+
+# backup
+
+<!--
+Not part of the talk. Pull these up in Q&A: the trap/syscall/MIG table that
+used to open the deck, the old history slide, and the nine-row recap table.
+-->
+
+---
+
+# só relembrando Mach traps vs syscalls
+
+<div class="text-sm op-60 -mt-3 mb-5">mesma instrução, mesmo kernel — o que muda é o sinal no registrador <code>x16</code></div>
+
+<div class="recap">
+
+|               | Mach trap         | BSD syscall            | rotina MIG                  |
+| ------------- | ----------------- | ---------------------- | --------------------------- |
+| exemplo       | `task_for_pid()`  | `task_read_for_pid()`  | `mach_vm_read()`            |
+| `x16`         | `-45`             | `539`                  | —                           |
+| entrada       | `svc #0x80`       | `svc #0x80`            | `mach_msg()` → trap `-31`   |
+| declarado em  | `mach_traps.h`    | `syscalls.master`      | `.defs` + `mig(1)`          |
+
+</div>
+
+<div class="xnusrc">
+  <code>osfmk/mach/mach_traps.h</code> &nbsp;·&nbsp;
+  <code>bsd/kern/syscalls.master</code> &nbsp;·&nbsp;
+  <code>osfmk/mach/mach_vm.defs</code>
+</div>
+
+<div class="mt-7 text-xs op-70 leading-relaxed">
+  <code>mach_vm.defs</code> &nbsp;·&nbsp; 627 linhas
+  &nbsp;→&nbsp; <span class="text-[#00ff41]">11.058</span> linhas de C geradas
+  &nbsp;<span class="op-60">(User.c + Server.c + header)</span>
+</div>
+
+<style>
+.recap table {
+  font-size: 0.72rem;
+}
+.recap th,
+.recap td {
+  padding: 0.4em 0.75em;
+}
+.recap td:first-child {
+  opacity: 0.6;
+}
+</style>
+
+<!--
+Recap slide, sets up everything after it.
+
+The punchline is that a Mach trap and a BSD syscall are the SAME instruction.
+Verified live with lldb:
+
+  task_for_pid          mov x16, #-0x2d    (-45)   svc #0x80
+  task_read_for_pid     mov x16, #0x21b    (539)   svc #0x80
+  task_inspect_for_pid  mov x16, #0x21a    (538)   svc #0x80
+
+Identical svc. The kernel looks at the SIGN of x16: negative indexes the Mach
+trap table, positive indexes the BSD syscall table. That is the entire
+distinction people make such a fuss about.
+
+MIG is a different animal — it is not a trap at all. A MIG routine is a message
+send over a port. The generated client stub packs the arguments into a
+mach_msg_header_t and calls mach_msg(), and mach_msg itself is what eventually
+traps (mach_msg_trap is -31, mach_msg2_trap is -47).
+
+The codegen number is the thing to dwell on. mig(1) ships at /usr/bin/mig
+(bootstrap_cmds-138) and the .defs files are right there in the SDK:
+
+  mig -user mach_vmUser.c -server mach_vmServer.c \
+      -header mach_vm.h /path/to/mach/mach_vm.defs
+
+  627 lines in  ->  5310 User.c + 4239 Server.c + 1509 header = 11058 lines out
+
+Nobody hand-writes Mach IPC. That is why the signatures in the SDK headers look
+the way they do — they are generated, not designed for humans. Good moment to
+mention that this is also why the parameter names are so terse.
+-->
+
+---
+layout: two-cols-header
+layoutClass: gap-8
+---
+
+# por baixo dos panos
+
+<div class="text-sm op-60 -mt-3 mb-4">o "encanamento" Mach + MIG que tudo depende, do Frida ao LLDB</div>
+
+::left::
+
+<v-clicks depth="2">
+
+- **Darwin &lt; 9** · `task_for_pid()`, uid-gated <!-- <sup class="text-[#00ff41]">*</sup> -->
+  - meio que era isso lol
+- **Darwin 9 → 14** · MacOs Leopard adiciona um gate:
+  - usa um daemon chamado `taskgated`
+  - `task_for_pid-allow` · `com.apple.system-task-ports`
+- **Darwin 15 → 19** · El Capitan liga o SIP por padrão
+  - `CSR_ALLOW_TASK_FOR_PID` já no primeiro `csr.h`
+- **Darwin 20** · Big Sur quebra as task port em portas dedicadas:
+  - `control > read > inspect > name`
+  - syscalls novas (`538`/`539`) ao lado da trap `-45`, que continua lá
+- **Darwin 21 → ??** · Monterey "granularizou" mais ainda:
+  - `…system-task-ports.control` · `.read`
+  - `.name.safe` · `.token.read`
+
+</v-clicks>
+
+::right::
+
+```c {1-4|6-13}
+/* mach_traps.h — filed under "Obsolete interfaces." */
+kern_return_t task_for_pid(
+    mach_port_name_t target_tport,
+    int pid, mach_port_name_t *t);
+
+/* syscalls.master — 538 / 539, no public header */
+int task_inspect_for_pid(
+    mach_port_name_t target_tport,
+    int pid, mach_port_name_t *t);
+
+int task_read_for_pid(
+    mach_port_name_t target_tport,
+    int pid, mach_port_name_t *t);
+```
+
+<div class="xnusrc">
+  <code>osfmk/mach/mach_traps.h</code> &nbsp;·&nbsp;
+  <code>bsd/kern/syscalls.master</code>
+</div>
+
+<!-- <div class="abs-bl m-6 text-xs op-50">
+  <span class="text-[#00ff41]">*</span> também existiam outras Mach APIs como a processor_set_tasks()
+</div> -->
+
+<style>
+/* Scoped to the ul, not .col-left: .col-left is the layout component's
+   element and never receives this slide's scope id. */
+.col-left ul {
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+.col-left ul > li {
+  margin: 0.26em 0;
+}
+.col-left ul ul > li {
+  margin: 0.12em 0;
+  font-size: 0.95em;
+  opacity: 0.9;
+}
+</style>
+
+---
+clicks: 1
+---
+
+# então, recapitulando: quem barrou a gente
+
+<div class="text-sm op-60 -mt-3 mb-3">o objetivo foi sempre o mesmo — ler e escrever na memória de outro processo</div>
+
+<div class="recap">
+
+| tentativa                       | alvo               | resultado                        | quem barrou              |
+| ------------------------------- | ------------------ | -------------------------------- | ------------------------ |
+| `DYLD_INTERPOSE`                | `target`           | hook roda antes da `main()`       | <span class="ok">—</span> nem passa pelo kernel |
+| `DYLD_INTERPOSE`                | `target-hardened`  | access denied                    | `CS_FORCED_LV`           |
+| `task_for_pid`                  | `target`           | `kr = 0` · read + write          | <span class="ok">—</span> `get-task-allow` |
+| `task_for_pid`                  | `target-hardened`  | `kr = 5`                         | AMFI · sem entitlement   |
+| `task_read` / `inspect_for_pid` | `target-hardened`  | `EPERM` · só `name` sobrevive    | AMFI · a flavor não salva |
+| `task_for_pid`                  | `launchd`          | `kr = 5`                         | AMFI · platform binary   |
+| `lldb`                          | `target-hardened`  | attach failed                    | `CS_RUNTIME`             |
+| patch no CodeDirectory          | cópia do hardened  | `lldb` e `DYLD_INSERT` voltam    | o `0x4` continua ausente |
+| `hddb break`                    | `target`           | `brk #0` · `P_TRACED = 0`        | <span class="ok">—</span> |
+
+</div>
+
+<div v-click="1" class="mt-5 text-sm">
+  <span class="op-60">sobrou uma linha sem bloqueio nenhum — e é ela que vira o
+  </span><span class="text-[#00ff41]">nosso debugger</span>
+</div>
+
+<style>
+.recap table {
+  font-size: 0.58rem;
+}
+.recap th,
+.recap td {
+  padding: 0.3em 0.7em;
+}
+.recap td:first-child,
+.recap td:nth-child(2) {
+  opacity: 0.8;
+}
+.recap tbody tr:last-child td {
+  color: #00ff41;
+  opacity: 1;
+}
+.recap .ok {
+  color: #00ff41;
+  padding-right: 0.3em;
+}
+.recap code {
+  padding: 0.05em 0.3em;
+}
+</style>
+
+<!--
+The recap. Everything before this slide was one attempt after another at the
+same goal; this is the scoreboard, and it exists so the last row lands.
+
+Read it as three groups, not nine rows:
+
+  1. The two DYLD_INTERPOSE rows. Nothing to do with the kernel — the hook is
+     installed before main() runs. It works on target and dies on
+     target-hardened, and what kills it is CS_FORCED_LV, NOT CS_RESTRICT. That
+     correction matters: I said the opposite earlier in the lab, and section 11
+     of the notes has the retraction. Library validation refuses the insert.
+
+  2. The four task port rows. Same trap, three targets, and the flavor does not
+     save you: control, read and inspect all fail identically against a hardened
+     target. task_name_for_pid survives, and a name port gives you neither read
+     nor write, so surviving is worthless. vmmap wins on entitlements alone. All
+     four flavors re-measured with SIP on — identical, cell for cell.
+
+  3. lldb and the CodeDirectory patch. lldb is refused on target-hardened
+     because CS_RUNTIME is actually enforced now. Clearing that one bit in a
+     COPY of the binary brings lldb and dyld insertion back and still passes
+     codesign --verify — but task_for_pid still returns 0x5, because the
+     entitlement gate is a separate gate. Two locks, two keys. Adhoc signing
+     only; say so before someone asks.
+
+Then the last row, which is where we are going: our own tool, on a process we
+are allowed to touch, doing the one thing lldb cannot do without announcing
+itself — a breakpoint with P_TRACED still zero. Nothing in the "quem barrou"
+column, because there is nothing left to block.
+
+Every number here is with SIP ON. If asked: yes, I re-ran the whole list after
+csrutil enable, and the notes say which rows moved.
+
+Next: our own debugger. The mechanism, then lldb and hddb back to back, then
+the debrief table.
 -->
