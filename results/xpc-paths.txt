@@ -1,15 +1,14 @@
-date       2026-12-04T18:29:55-0300
+date       2026-12-04T18:43:07-0300
 macOS      26.7.3 (25G342)
 kernel     25.6.0
 hook       xpc_spy.dylib interposes xpc_pipe_routine
-baseline   1 hit(s) at startup: getpwuid
+env        __CF_USER_TEXT_ENCODING pinned to this uid, so CoreFoundation skips its own getpwuid at load
+lldb       breakpoint on xpc_pipe_routine, sees every call, interposable or not
 
-lldb       breakpoint on xpc_pipe_routine, counts calls from inside libxpc too
-
-mode             path                                       round trip  new hits  rpc_name seen  lldb calls
-idle             Foundation loaded, nothing sent (baseline) -           0         -              0
-pipe             getpwnam(root) via libinfo                 ok          1         getpwnam       1
-connection       xpc_connection -> cfprefsd                 ok          0         -              0
-connection-anon  xpc_connection, anonymous listener         ok          0         -              0
-nsxpc-anon       NSXPCConnection, anonymous listener        ok          0         -              0
-cfprefs          CFPreferencesCopyAppValue                  ok          0         -              1
+mode             path                                 round trip  hook   lldb   what reached xpc_pipe_routine
+idle             Foundation loaded, nothing sent      -           0      0      -
+pipe             getpwnam(root) via libinfo           ok          1      1      getpwnam
+connection       xpc_connection -> cfprefsd           ok          0      0      -
+connection-anon  xpc_connection, anonymous listener   ok          0      0      -
+nsxpc-anon       NSXPCConnection, anonymous listener  ok          0      0      -
+cfprefs          CFPreferencesCopyAppValue            ok          1      1      getpwuid

@@ -2330,13 +2330,13 @@ disable also relaxes.
 | `xpc_connection` → `cfprefsd`              | ok       | <span class="no">quieto</span>                | 0                                       |
 | `xpc_connection`, listener anônimo         | ok       | <span class="no">quieto</span>                | 0                                       |
 | `NSXPCConnection`, listener anônimo        | ok       | <span class="no">quieto</span>                | 0                                       |
-| `CFPreferencesCopyAppValue`                | ok       | <span class="no">quieto</span>                | <span class="lldb">1 — o hook não vê</span> |
+| `CFPreferencesCopyAppValue`                | ok       | <span class="yes">só o `getpwuid` do home</span> | <span class="lldb">1</span>             |
 
 </div>
 
 <div class="text-xs op-55 mt-4 leading-relaxed">
-  <code>xpc_connection</code> e <code>NSXPCConnection</code> nunca chamam o funil &nbsp;·&nbsp;
-  interpose só pega chamada que cruza imagem — o breakpoint pega todas &nbsp;·&nbsp; <code>./xpc_paths.sh --lldb</code>
+  hook e breakpoint batem em toda linha &nbsp;·&nbsp; só as buscas de usuário da libinfo passam no funil &nbsp;·&nbsp;
+  a preferência em si vai pro <code>cfprefsd</code> por <code>xpc_connection</code>, invisível &nbsp;·&nbsp; <code>./xpc_paths.sh --lldb</code>
 </div>
 
 <style>
@@ -2365,19 +2365,21 @@ disable also relaxes.
 Only if someone asks "does that hook see all XPC?" after the opening clip.
 
 Answer: no. xpc_paths.m makes one round trip per path and checks the reply came
-back; the hook (xpc_spy.dylib, the opening clip's) counts what it saw, minus the
-one getpwuid Foundation does at startup. Only the libinfo path lights it up.
-xpc_connection, NSXPCConnection and CFPreferences all get their replies with the
-hook silent.
+back. Two counters on xpc_pipe_routine: the opening clip's hook (xpc_spy.dylib)
+and an lldb breakpoint (amber), which sees every call, interposable or not.
+They agree on every row:
+  - getpwnam: 1. The libinfo lookup from the opening clip.
+  - xpc_connection, NSXPCConnection: 0 in both. They never use this funnel,
+    not even from inside libxpc.
+  - CFPreferences: 1 in both, but it is NOT the preference. It is a getpwuid
+    from CoreFoundation finding the home directory. The value itself goes to
+    cfprefsd over xpc_connection, unseen.
 
-The breakpoint column (./xpc_paths.sh --lldb, amber: lldb) is the stronger
-check, because a breakpoint sees every call and interposing only sees calls
-that cross an image boundary:
-  - xpc_connection and NSXPCConnection: 0 there too. They never use the pipe.
-  - CFPreferences: the breakpoint fires once, the hook stays silent. A call the
-    interposer cannot see, most likely from inside libxpc - the limit of the
-    opening trick, measured. results/xpc-paths-lldb.txt names the caller;
-    confirm it before claiming who calls.
+So the funnel is libinfo's user lookups, not the process's XPC.
 
-docs/notes.txt section 25 has the full write-up.
+If asked about reproducing it: xpc_paths.sh pins __CF_USER_TEXT_ENCODING,
+because CoreFoundation otherwise does its own getpwuid at load and libinfo's
+cache then swallows the CFPreferences one. That cache fooled the first
+write-up into "a call the hook cannot see" - docs/notes.txt section 25 has the
+story and the full write-up.
 -->
