@@ -4,7 +4,7 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 PASS=amindneedsbookslikeaswordneedsawhetstone
 NAP=3017
 
-for f in tfp target target-hardened; do
+for f in tfp target target-hardened interpose.dylib; do
     [ -x "$DIR/$f" ] || { echo "$f missing - run ./build.sh once" >&2; exit 1; }
 done
 
@@ -52,12 +52,43 @@ HEAD=$(
     printf 'csrutil    %s\n' "$(csrutil status 2>/dev/null | sed -n 's/.*status: //p')"
     printf 'boot-args  %s\n' "$(nvram boot-args 2>/dev/null | cut -f2- || true)"
     printf 'run        SIP %s, caller %s, targets owned by the invoking user\n' "$SIP" "$WHO"
+    printf '           dyld test runs as the caller; lldb attaches as the caller\n'
 )
 
 OUT=$(TFP_COLOR=1 "$DIR/tfp" "${PIDS[@]}" 1)
 
-printf '%s\n\n%s\n' "$HEAD" "$OUT"
-printf '%s\n\n%s\n' "$HEAD" "$OUT" | sed $'s/\x1b\\[[0-9;]*m//g' > "$FILE"
+paint() {
+    case "$1" in
+        fired|attached)  printf '\033[32m%-16s\033[0m' "$1" ;;
+        blocked|refused) printf '\033[34m%-16s\033[0m' "$1" ;;
+        *)               printf '%-16s' "$1" ;;
+    esac
+}
+
+dyld_row() {
+    case "$(DYLD_INSERT_LIBRARIES="$DIR/interpose.dylib" "$DIR/$1" wrong 2>&1)" in
+        *hello*)           echo fired ;;
+        *"access denied"*) echo blocked ;;
+        *)                 echo "?" ;;
+    esac
+}
+
+lldb_row() {
+    case "$(perl -e 'alarm 60; exec @ARGV' lldb -b -p "$1" -o "process detach" 2>&1)" in
+        *"attach failed"*) echo refused ;;
+        *detached*)        echo attached ;;
+        *)                 echo "?" ;;
+    esac
+}
+
+BEH=$(
+    printf '%-24s %-16s %s\n' "behaviour" "target" "target-hardened"
+    printf '%-24s %s%s\n' "DYLD_INSERT hook" "$(paint "$(dyld_row target)")" "$(paint "$(dyld_row target-hardened)")"
+    printf '%-24s %s%s\n' "lldb attach" "$(paint "$(lldb_row "${PIDS[0]}")")" "$(paint "$(lldb_row "${PIDS[1]}")")"
+)
+
+printf '%s\n\n%s\n\n%s\n' "$HEAD" "$OUT" "$BEH"
+printf '%s\n\n%s\n\n%s\n' "$HEAD" "$OUT" "$BEH" | sed $'s/\x1b\\[[0-9;]*m//g' > "$FILE"
 [ "$WHO" = root ] && chown "$SUDO_USER" "$FILE" "$DIR/results"
 
 printf '\nsaved to results/%s\n' "$(basename "$FILE")"

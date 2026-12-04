@@ -17,10 +17,58 @@ typedef uint32_t csr_config_t;
 
 extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
 extern int csr_check(csr_config_t mask);
+extern int csr_get_active_config(csr_config_t *config);
 extern int task_read_for_pid(mach_port_name_t target_tport, int pid, mach_port_name_t *t);
 extern int task_inspect_for_pid(mach_port_name_t target_tport, int pid, mach_port_name_t *t);
 
 static int color;
+
+static const struct {
+    csr_config_t bit;
+    const char *name;
+} kCSR[] = {
+    { 1u << 0,  "UNTRUSTED_KEXTS" },
+    { 1u << 1,  "UNRESTRICTED_FS" },
+    { 1u << 2,  "TASK_FOR_PID" },
+    { 1u << 3,  "KERNEL_DEBUGGER" },
+    { 1u << 4,  "APPLE_INTERNAL" },
+    { 1u << 5,  "UNRESTRICTED_DTRACE" },
+    { 1u << 6,  "UNRESTRICTED_NVRAM" },
+    { 1u << 7,  "DEVICE_CONFIGURATION" },
+    { 1u << 8,  "ANY_RECOVERY_OS" },
+    { 1u << 9,  "UNAPPROVED_KEXTS" },
+    { 1u << 10, "EXECUTABLE_POLICY_OVERRIDE" },
+    { 1u << 11, "UNAUTHENTICATED_ROOT" },
+    { 1u << 12, "RESEARCH_GUESTS" },
+};
+
+static void print_csr_config(void)
+{
+    csr_config_t config = 0;
+    csr_config_t seen = 0;
+    size_t i;
+
+    if (csr_get_active_config(&config) != 0) {
+        printf("SIP     active config  unreadable (%s)\n", strerror(errno));
+        return;
+    }
+
+    printf("SIP     active config  0x%08x ", config);
+    if (config == 0) {
+        printf(" nothing relaxed\n");
+        return;
+    }
+    for (i = 0; i < sizeof(kCSR) / sizeof(kCSR[0]); i++) {
+        if (config & kCSR[i].bit) {
+            printf(" %s", kCSR[i].name);
+            seen |= kCSR[i].bit;
+        }
+    }
+    if (config & ~seen) {
+        printf(" (unknown 0x%x)", config & ~seen);
+    }
+    printf("\n");
+}
 
 static void cell(const char *text, int ok, int width)
 {
@@ -85,6 +133,7 @@ int main(int argc, char **argv)
     color = isatty(STDOUT_FILENO) || getenv("TFP_COLOR") != NULL;
 
     printf("caller  uid %d\n", (int)geteuid());
+    print_csr_config();
     printf("SIP     CSR_ALLOW_TASK_FOR_PID  ");
     if (csr_check(CSR_ALLOW_TASK_FOR_PID) == 0) {
         printf("allowed\n\n");

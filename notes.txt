@@ -1266,3 +1266,20 @@ measured).
 
 The timeline shows only ".control" at Monterey, and the slide's notes list the
 rest as undated.
+
+
+--------------------------------------------------------------------------------
+24. SIP AND task_for_pid - SEE sip_research.md
+--------------------------------------------------------------------------------
+
+The timeline's "SIP was about task_for_pid from day one" seemed to contradict
+the SIP slide's "SIP is not the gate". Source alone cannot settle it. In xnu,
+CSR_ALLOW_TASK_FOR_PID is only checked in host_set_special_port, so its
+task_for_pid effect is in closed-source AMFI.
+
+sip_research.md has the source findings, what csrutil offers on this macOS, the
+tfp + sip_matrix.sh experiment (runs A-D: SIP on/off x user/root), and every
+check command as a reusable block. Results land in results/.
+
+Status 2026-12-04: A and B done with SIP on. Root gains nothing over the user,
+except a name port for launchd. C and D (SIP off) are pending.
