@@ -768,7 +768,7 @@ at exec() and write the word there. Careful with "once", because I measured
 otherwise: attaching a debugger makes the KERNEL rewrite it — CS_DEBUGGED and
 CS_INVALID_ALLOWED go on, CS_KILL comes off (0x22000205 -> 0x32000025 on
 target). Still nothing in userspace writing it, but it is not frozen at exec
-either. The very next slide has the full table. The entitlement-derived bits are even grouped
+either. The debrief after the hddb clip has the full table: plant it here, pay it off there. The entitlement-derived bits are even grouped
 in xnu as CS_ENTITLEMENT_FLAGS = CS_GET_TASK_ALLOW | CS_INSTALLER |
 CS_DATAVAULT_CONTROLLER | CS_NVRAM_UNRESTRICTED. 0x4 can only come from a signed
 entitlements blob.
@@ -777,115 +777,6 @@ QUEM LE: the kernel itself, for the task_for_pid gate — and dyld, which is a
 pure consumer. xnu's own comment on CS_RESTRICT is literally "tell dyld to treat
 restricted", and dyld exports dyld_process_is_restricted(). dyld never writes
 these flags; it is told.
--->
-
----
-clicks: 3
----
-
-# esse bit muda debaixo de você
-
-<div class="text-sm op-60 -mt-3 mb-4">quem escreve o <code>csflags</code> depois do <code>exec()</code></div>
-
-<div class="csd">
-
-| estado do processo              | `P_TRACED` | `csflags`    | o que entra / sai        |
-| ------------------------------- | ---------- | ------------ | ------------------------ |
-| intocado                        | `0`        | `0x22000205` | `VALID GET_TASK_ALLOW KILL SIGNED` |
-| só `task_for_pid`               | `0`        | `0x22000225` | `+INVALID_ALLOWED`       |
-| `hddb break` &nbsp;· brk + trap | `0`        | `0x22000225` | — nada muda              |
-| `lldb` &nbsp;· ou só `ptrace`   | `1`        | `0x32000025` | `+DEBUGGED` `−KILL`      |
-
-</div>
-
-<div class="xnusrc">
-  <code>./csflags &lt;pid&gt;</code> &nbsp;·&nbsp; mesmo pid, quatro momentos
-  &nbsp;·&nbsp; nomes sem o prefixo <code>CS_</code>
-</div>
-
-<div v-click="1" class="mt-6 text-sm">
-  <span class="op-60">o task port já custa </span><code>+CS_INVALID_ALLOWED</code>
-  <span class="op-60"> — antes de ler um byte</span>
-</div>
-
-<div v-click="2" class="mt-3 text-sm">
-  <code>+CS_DEBUGGED</code> <code>-CS_KILL</code>
-  <span class="op-60"> são assinatura do </span><code>ptrace</code><span class="op-60">,
-  não de "ter um debugger"</span>
-</div>
-
-<div v-click="3" class="mt-3 text-sm">
-  <span class="op-60">e </span><code>CS_DEBUGGED</code>
-  <span class="op-60"> não volta atrás — </span>
-  <span class="text-[#00ff41]">is or HAS BEEN debugged</span>
-</div>
-
-<style>
-.csd table {
-  font-size: 0.6rem;
-}
-.csd th,
-.csd td {
-  padding: 0.35em 0.7em;
-}
-.csd td:first-child {
-  opacity: 0.7;
-}
-.csd td:last-child {
-  color: #00ff41;
-  opacity: 0.85;
-}
-.csd tr:first-child td:last-child {
-  color: inherit;
-  opacity: 0.5;
-}
-.csd tr:last-child td:nth-child(2),
-.csd tr:last-child td:nth-child(3) {
-  color: #00ff41;
-}
-</style>
-
-<!--
-The slide that qualifies the one before it. "AMFI writes the word at exec" is
-true; "and then it never changes" is not, and I only found this because target
-started printing its own csflags.
-
-THE TABLE IS ONE PID, FOUR MOMENTS. Run ./csflags against the same running
-target between each step. Nothing is rebuilt or re-signed in between.
-
-Row 2 is the one that surprises people: merely handing out the task control port
-flips CS_INVALID_ALLOWED — before a single byte is read or written. I isolated
-it with a tool that only calls task_for_pid and immediately deallocates. The
-kernel is pre-authorising the port holder to invalidate pages, because that is
-what a port holder is for.
-
-Row 3 is our own debugger. It writes a brk, catches EXC_BREAKPOINT, restores,
-and the target runs on — and the word is IDENTICAL to row 2. No CS_DEBUGGED.
-CS_KILL still set.
-
-Row 4 is lldb. And the important part: I reproduced that exact word with
-ptrace(PT_ATTACHEXC) alone — no Mach exception ports, no task_for_pid, fifteen
-lines of C. So it is ptrace that does this, not debugserver, and not "being
-debugged" in the abstract.
-
-CLICK 2 IS THE ONE TO DWELL ON. Look at which bit ptrace takes AWAY: CS_KILL,
-"kill if it becomes invalid". A software breakpoint is a write into a signed
-executable page, which invalidates it. The ptrace path asks the kernel for a
-waiver up front. Our Mach path never asks — and is never killed either, which I
-did not expect and cannot fully explain: the mach_vm_protect(VM_PROT_COPY) page
-is presumably not what the check watches. Say that honestly if it comes up; I
-did not chase it into xnu.
-
-CLICK 3 — CS_DEBUGGED survives detach. Kill lldb, csflags stays 0x32000025. The
-flag name is literal: "is or HAS BEEN debugged". A process carries it for life.
-
-HONESTY: all of this is measured behaviour, not source-confirmed. I did not find
-the xnu line that sets CS_DEBUGGED. If someone asks "where in the kernel?", the
-correct answer is "I measured it from outside, I did not read that path".
-
-Demo, if there is time: ./csflags <pid>, then ./hddb break <pid> <addr> in
-another terminal, then ./csflags <pid> again — unchanged. Then attach lldb and
-watch it jump.
 -->
 
 ---
@@ -964,9 +855,9 @@ Left column ties back to the anti-debug demo: P_TRACED is lit, arthas notices,
 "frostmourne hungers". Same run, two different layers watching each other — the
 kernel let lldb in, and the process can still see that it happened.
 
-Callback to the previous slide: csflags=0x32000025 here is row 4 of that table.
-CS_DEBUGGED and CS_INVALID_ALLOWED on, CS_KILL off — ptrace's doing, not the
-hardened runtime's. Point at it, do not re-explain it.
+Plant, do not explain: csflags=0x32000025 on the left comes back at the end as
+row 4 of the debrief table. CS_DEBUGGED and CS_INVALID_ALLOWED on, CS_KILL off
+— ptrace's doing, not the hardened runtime's. Just let them see the word moved.
 
 HONESTY, and it matters because someone will try this at home: on a machine with
 SIP DISABLED this slide does not exist. I measured it — with SIP off lldb
@@ -1365,7 +1256,319 @@ column, because there is nothing left to block.
 Every number here is with SIP ON. If asked: yes, I re-ran the whole list after
 csrutil enable, and the notes say which rows moved.
 
-Next: iOS, one minute, then the final demo — ./demo.sh, item 9.
+Next: our own debugger. The mechanism, then lldb and hddb back to back, then
+the debrief table.
+-->
+
+---
+clicks: 4
+---
+
+# o nosso debugger: hddb
+
+<div class="text-sm op-60 -mt-3 mb-4">a linha que sobrou do recap — um task port e uma mensagem Mach</div>
+
+<div class="hbox ours">hddb &nbsp;·&nbsp; <code>task_for_pid</code> + <code>task_set_exception_ports(EXC_MASK_BREAKPOINT)</code></div>
+
+<div v-click="1">
+<div class="harrow"><code>mach_vm_write</code> &nbsp;·&nbsp; <code>brk #0</code> &nbsp;<span class="op-60">0xd4200000</span></div>
+<div class="hbox target">o alvo chama <code>check_passphrase</code> e executa o <code>brk</code></div>
+</div>
+
+<div v-click="2">
+<div class="harrow"><code>EXC_BREAKPOINT</code> &nbsp;·&nbsp; a thread fica parada</div>
+<div class="hbox kernel">kernel &nbsp;·&nbsp; a exceção vira uma mensagem Mach pra nossa porta</div>
+</div>
+
+<div v-click="3">
+<div class="harrow"><code>mach_msg</code> &nbsp;·&nbsp; MIG <code>mach_exc_server</code></div>
+<div class="hbox ours">hddb &nbsp;·&nbsp; lê registradores · restaura a instrução · responde</div>
+</div>
+
+<div v-click="4" class="mt-5 text-sm">
+  <span class="op-60">nenhuma chamada a </span><code>ptrace</code><span class="op-60"> — o </span><code>P_TRACED</code><span class="op-60"> nunca acende</span>
+</div>
+
+<div class="xnusrc">
+  <code>hddb.c</code> &nbsp;·&nbsp; 514 linhas &nbsp;·&nbsp;
+  <code>osfmk/mach/mach_exc.defs</code>
+</div>
+
+<style>
+.hbox {
+  text-align: center;
+  font-size: 0.68rem;
+  padding: 0.45em 0.6em;
+  border: 1px solid;
+  border-radius: 2px;
+}
+.hbox code,
+.harrow code {
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font-size: inherit;
+}
+.hbox.ours {
+  border-color: #00ff41;
+  background: rgba(0, 255, 65, 0.08);
+  color: #00ff41;
+}
+.hbox.kernel {
+  border-color: #3b82f6;
+  background: rgba(59, 130, 246, 0.1);
+  color: #b9d2ff;
+}
+.hbox.target {
+  border-color: #6b7280;
+  background: rgba(107, 114, 128, 0.1);
+  color: #c9ccd1;
+}
+.harrow {
+  text-align: center;
+  font-size: 0.58rem;
+  opacity: 0.55;
+  padding: 0.22em 0;
+}
+.harrow::before {
+  content: '↓';
+  display: block;
+  font-size: 0.85rem;
+  line-height: 1;
+}
+</style>
+
+<!--
+The climax starts here. The recap's last row was the only attempt nothing
+blocked; this slide is what that row actually does.
+
+Colours from here to the end of the talk: green is our debugger, blue is the
+kernel, grey is the target, amber is lldb and ptrace.
+
+Walk the four boxes, one click each:
+
+  1. hddb gets the task port (target has get-task-allow) and registers itself
+     as the task's EXC_BREAKPOINT handler. No new privilege - the same task
+     port from reveal_password.
+  2. It writes brk #0 over the first instruction of check_passphrase. ARM64 has
+     no int3; brk #0 is 0xd4200000, the same word lldb writes. The hold loop
+     calls check_passphrase every 2s, so the target walks into it on its own.
+  3. The kernel turns the exception into a Mach message to our port. The
+     faulting thread stays stopped until someone replies. Exceptions on Darwin
+     are Mach messages first; the BSD signal only happens if nobody claims it.
+  4. MIG decodes the message, we read the registers, put the original
+     instruction back and reply KERN_SUCCESS. BRK leaves the pc ON the brk, so
+     there is nothing to rewind - the thread just re-executes the restored
+     instruction.
+
+Click 4 is the line to land: there is no ptrace anywhere in hddb.c. And
+P_TRACED is the bit the anti-debug check reads. Then say what is next: the
+same target, first with lldb, then with hddb.
+
+If asked what it cannot do: it is one-shot. Re-arming needs a hardware single
+step (ARM_DEBUG_STATE64) to get past the restored instruction. Also
+single-threaded and no symbols. notes.txt section 19.
+-->
+
+---
+
+# primeiro, do jeito de sempre: lldb
+
+<div class="text-sm op-60 -mt-3 mb-4">o alvo se checa sozinho: <code>P_TRACED</code> está aceso?</div>
+
+<DemoClip cast="d3-lldb-detect.cast" kind="lldb" banner="lldb · ptrace" />
+
+<div class="text-xs op-60 mt-3 lldbcap">
+  repara: <code>P_TRACED=1</code> &nbsp;·&nbsp; <code>+CS_DEBUGGED</code> &nbsp;·&nbsp;
+  <span class="text-[#ef4444]">debugger detected</span>
+</div>
+
+<style>
+.lldbcap code {
+  color: #e7c44d;
+  border-color: rgba(231, 196, 77, 0.35);
+  background: rgba(231, 196, 77, 0.08);
+}
+</style>
+
+<!--
+Clip 1 of the pair: ./lldb_demo.sh (demo.sh d3). Amber is the ptrace path from
+here on.
+
+What plays: lldb launches target, stops in detect_debugger, continue. The
+target decodes both of its own flag words and gives up:
+
+  p_flag=0x00005806  P_TRACED=1  p_debugger=0
+  csflags=0x32000025   +CS_INVALID_ALLOWED  +CS_DEBUGGED
+  debugger detected
+
+Narrate over it, three beats:
+  1. P_TRACED=1. That is the bit the anti-debug reads, and ptrace set it.
+  2. p_debugger stays 0. It is the decoy.
+  3. csflags changed too: CS_DEBUGGED on, CS_KILL off. Do not explain it yet -
+     the table after the next clip does.
+
+0x5806, not 0x5804: bit 0x2 is P_CONTROLT, there because the recording ran in a
+terminal.
+-->
+
+---
+
+# agora o nosso: hddb
+
+<div class="text-sm op-60 -mt-3 mb-4">mesmo alvo, mesmo breakpoint — sem ptrace</div>
+
+<DemoClip cast="d9-hddb-break.cast" kind="hddb" banner="hddb · porta de exceção Mach, sem ptrace" />
+
+<div class="text-xs op-60 mt-3">
+  repara: <code>*** trapped ***</code> &nbsp;·&nbsp; <code>P_TRACED=0</code> &nbsp;·&nbsp;
+  o alvo segue vivo
+</div>
+
+<!--
+Clip 2 of the pair: ./breakpoint_demo.sh (demo.sh d9), recorded against a
+FRESH target. Green is our debugger.
+
+What plays:
+
+  saved           0xd10203ff
+  wrote           0xd4200000  (brk #0)
+  *** trapped ***
+  exception       6  (EXC_BREAKPOINT)
+  restored        0xd10203ff
+  replied         KERN_SUCCESS - the target runs on
+
+  before   p_flag 0x4004  P_TRACED=0   csflags 0x22000205
+  after    p_flag 0x4004  P_TRACED=0   csflags 0x22000225
+
+Narrate: it trapped, we read its registers, it is still running. P_TRACED never
+moved, so the detect_debugger() that just caught lldb cannot see this. The only
+csflags change is CS_INVALID_ALLOWED, and that came from the task port, not
+from the breakpoint.
+
+The pair is the point: same breakpoint, opposite outcome. The only difference
+is which API the debugger used.
+-->
+
+---
+clicks: 3
+---
+
+# esse bit muda debaixo de você
+
+<div class="text-sm op-60 -mt-3 mb-4">quem escreve o <code>csflags</code> depois do <code>exec()</code></div>
+
+<div class="csd">
+
+| estado do processo              | `P_TRACED` | `csflags`    | o que entra / sai        |
+| ------------------------------- | ---------- | ------------ | ------------------------ |
+| intocado                        | `0`        | `0x22000205` | `VALID GET_TASK_ALLOW KILL SIGNED` |
+| só `task_for_pid`               | `0`        | `0x22000225` | `+INVALID_ALLOWED`       |
+| `hddb break` &nbsp;· brk + trap | `0`        | `0x22000225` | — nada muda              |
+| `lldb` &nbsp;· ou só `ptrace`   | `1`        | `0x32000025` | `+DEBUGGED` `−KILL`      |
+
+</div>
+
+<div class="xnusrc">
+  <code>./csflags &lt;pid&gt;</code> &nbsp;·&nbsp; mesmo pid, quatro momentos
+  &nbsp;·&nbsp; nomes sem o prefixo <code>CS_</code>
+</div>
+
+<div v-click="1" class="mt-6 text-sm">
+  <span class="op-60">o task port já custa </span><code>+CS_INVALID_ALLOWED</code>
+  <span class="op-60"> — antes de ler um byte</span>
+</div>
+
+<div v-click="2" class="mt-3 text-sm ptracec">
+  <code>+CS_DEBUGGED</code> <code>-CS_KILL</code>
+  <span class="op-60"> são assinatura do </span><code>ptrace</code><span class="op-60">,
+  não de "ter um debugger"</span>
+</div>
+
+<div v-click="3" class="mt-3 text-sm">
+  <span class="op-60">e </span><code>CS_DEBUGGED</code>
+  <span class="op-60"> não volta atrás — </span>
+  <span class="text-[#00ff41]">is or HAS BEEN debugged</span>
+</div>
+
+<style>
+.csd table {
+  font-size: 0.6rem;
+}
+.csd th,
+.csd td {
+  padding: 0.35em 0.7em;
+}
+.csd td:first-child {
+  opacity: 0.7;
+}
+.csd td:last-child {
+  color: #00ff41;
+  opacity: 0.85;
+}
+.csd tr:first-child td:last-child {
+  color: inherit;
+  opacity: 0.5;
+}
+.csd tbody tr:nth-child(3) td {
+  color: #00ff41;
+  opacity: 1;
+  background: rgba(0, 255, 65, 0.06);
+}
+.csd tbody tr:last-child td {
+  color: #e7c44d;
+  opacity: 1;
+  background: rgba(231, 196, 77, 0.07);
+}
+.csd tbody tr:last-child code,
+.ptracec code {
+  color: #e7c44d;
+  border-color: rgba(231, 196, 77, 0.35);
+  background: rgba(231, 196, 77, 0.08);
+}
+</style>
+
+<!--
+The debrief for the two clips. Rows 3 and 4 are what the audience just watched:
+green is hddb, amber is lldb, the same colours as the clip frames.
+
+It also qualifies "no fim das contas, é um bit" from earlier. "AMFI writes the
+word at exec" is true; "and then it never changes" is not, and I only found this
+because target started printing its own csflags.
+
+THE TABLE IS ONE PID, FOUR MOMENTS. Run ./csflags against the same running
+target between each step. Nothing is rebuilt or re-signed in between.
+
+Row 2 is the one that surprises people: merely handing out the task control port
+flips CS_INVALID_ALLOWED — before a single byte is read or written. I isolated
+it with a tool that only calls task_for_pid and immediately deallocates. The
+kernel is pre-authorising the port holder to invalidate pages, because that is
+what a port holder is for.
+
+Row 3 is our own debugger. It writes a brk, catches EXC_BREAKPOINT, restores,
+and the target runs on — and the word is IDENTICAL to row 2. No CS_DEBUGGED.
+CS_KILL still set.
+
+Row 4 is lldb. And the important part: I reproduced that exact word with
+ptrace(PT_ATTACHEXC) alone — no Mach exception ports, no task_for_pid, fifteen
+lines of C. So it is ptrace that does this, not debugserver, and not "being
+debugged" in the abstract.
+
+CLICK 2 IS THE ONE TO DWELL ON. Look at which bit ptrace takes AWAY: CS_KILL,
+"kill if it becomes invalid". A software breakpoint is a write into a signed
+executable page, which invalidates it. The ptrace path asks the kernel for a
+waiver up front. Our Mach path never asks — and is never killed either, which I
+did not expect and cannot fully explain: the mach_vm_protect(VM_PROT_COPY) page
+is presumably not what the check watches. Say that honestly if it comes up; I
+did not chase it into xnu.
+
+CLICK 3 — CS_DEBUGGED survives detach. Kill lldb, csflags stays 0x32000025. The
+flag name is literal: "is or HAS BEEN debugged". A process carries it for life.
+
+HONESTY: all of this is measured behaviour, not source-confirmed. I did not find
+the xnu line that sets CS_DEBUGGED. If someone asks "where in the kernel?", the
+correct answer is "I measured it from outside, I did not read that path".
 -->
 
 ---
