@@ -2324,19 +2324,19 @@ disable also relaxes.
 
 <div class="xpct">
 
-| caminho                                    | resposta | o hook em `xpc_pipe_routine`                 |
-| ------------------------------------------ | -------- | -------------------------------------------- |
-| `getpwnam("root")` → libinfo → opendirectoryd | ok       | <span class="yes">vê pedido e resposta</span> |
-| `xpc_connection` → `cfprefsd`              | ok       | <span class="no">quieto</span>               |
-| `xpc_connection`, listener anônimo         | ok       | <span class="no">quieto</span>               |
-| `NSXPCConnection`, listener anônimo        | ok       | <span class="no">quieto</span>               |
-| `CFPreferencesCopyAppValue`                | ok       | <span class="no">quieto</span>               |
+| caminho                                    | resposta | hook (interpose)                              | breakpoint (`lldb`)                     |
+| ------------------------------------------ | -------- | --------------------------------------------- | --------------------------------------- |
+| `getpwnam("root")` → libinfo → opendirectoryd | ok       | <span class="yes">vê pedido e resposta</span> | <span class="lldb">1</span>             |
+| `xpc_connection` → `cfprefsd`              | ok       | <span class="no">quieto</span>                | 0                                       |
+| `xpc_connection`, listener anônimo         | ok       | <span class="no">quieto</span>                | 0                                       |
+| `NSXPCConnection`, listener anônimo        | ok       | <span class="no">quieto</span>                | 0                                       |
+| `CFPreferencesCopyAppValue`                | ok       | <span class="no">quieto</span>                | <span class="lldb">1 — o hook não vê</span> |
 
 </div>
 
 <div class="text-xs op-55 mt-4 leading-relaxed">
-  interpose só pega chamada que cruza imagem &nbsp;·&nbsp; quieto = não passa pelo funil interponível,
-  não "nunca chama" &nbsp;·&nbsp; <code>./xpc_paths.sh --lldb</code> conta com breakpoint
+  <code>xpc_connection</code> e <code>NSXPCConnection</code> nunca chamam o funil &nbsp;·&nbsp;
+  interpose só pega chamada que cruza imagem — o breakpoint pega todas &nbsp;·&nbsp; <code>./xpc_paths.sh --lldb</code>
 </div>
 
 <style>
@@ -2356,6 +2356,9 @@ disable also relaxes.
 .xpct .yes {
   color: #00ff41;
 }
+.xpct .lldb {
+  color: #e7c44d;
+}
 </style>
 
 <!--
@@ -2367,10 +2370,14 @@ one getpwuid Foundation does at startup. Only the libinfo path lights it up.
 xpc_connection, NSXPCConnection and CFPreferences all get their replies with the
 hook silent.
 
-The caveat, said out loud: interposing only sees calls that cross an image
-boundary. Zero hits means those paths do not go through the interposable
-xpc_pipe_routine - not that libxpc never calls it internally. The breakpoint
-column (./xpc_paths.sh --lldb) answers that one.
+The breakpoint column (./xpc_paths.sh --lldb, amber: lldb) is the stronger
+check, because a breakpoint sees every call and interposing only sees calls
+that cross an image boundary:
+  - xpc_connection and NSXPCConnection: 0 there too. They never use the pipe.
+  - CFPreferences: the breakpoint fires once, the hook stays silent. A call the
+    interposer cannot see, most likely from inside libxpc - the limit of the
+    opening trick, measured. results/xpc-paths-lldb.txt names the caller;
+    confirm it before claiming who calls.
 
 docs/notes.txt section 25 has the full write-up.
 -->

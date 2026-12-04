@@ -25,10 +25,17 @@ hits() { grep -c '^xpc >>' <<<"$1"; }
 bp_hits() {
     local cmds
     cmds=$(mktemp)
-    printf '%s\n' 'breakpoint set -n xpc_pipe_routine -G true -C "bt 1"' "process launch -- $1" > "$cmds"
-    perl -e 'alarm 60; exec @ARGV' script -q /dev/null lldb -b -s "$cmds" "$DIR/xpc_paths" 2>&1 \
-        | tr -d '\r' | grep -c 'frame #0:.*`xpc_pipe_routine'
+    local out
+    cmds=$(mktemp)
+    printf '%s\n' 'breakpoint set -n xpc_pipe_routine -G true -C "bt 6"' "process launch -- $1" > "$cmds"
+    out=$(perl -e 'alarm 60; exec @ARGV' script -q /dev/null lldb -b -s "$cmds" "$DIR/xpc_paths" 2>&1 | tr -d '\r')
     rm -f "$cmds"
+    {
+        echo "== $1"
+        grep -E '^ *\* *thread|^ *frame #[0-5]:' <<<"$out" | sed -E 's/ at \/.*$//; s/0x[0-9a-f]{9,16}/0x.../g'
+        echo
+    } >> "$FRAMES"
+    grep -c 'frame #0:.*`xpc_pipe_routine' <<<"$out"
 }
 names() { sed -n 's/.*"rpc_name".*contents = "\([^"]*\)".*/\1/p' <<<"$1" | sort -u | paste -sd, -; }
 
@@ -38,6 +45,8 @@ BASE_NAMES=$(names "$BASE_OUT")
 
 mkdir -p "$DIR/results"
 FILE="$DIR/results/xpc-paths.txt"
+FRAMES="$DIR/results/xpc-paths-lldb.txt"
+[ "$LLDB" = 1 ] && : > "$FRAMES"
 
 {
     printf 'date       %s\n' "$(date +%Y-%m-%dT%H:%M:%S%z)"
@@ -60,3 +69,4 @@ FILE="$DIR/results/xpc-paths.txt"
 } | tee "$FILE"
 
 printf '\nsaved to results/%s\n' "$(basename "$FILE")"
+[ "$LLDB" = 1 ] && printf 'callers of each breakpoint hit: results/%s\n' "$(basename "$FRAMES")"

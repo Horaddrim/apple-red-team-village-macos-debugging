@@ -1310,30 +1310,42 @@ Result:      results/xpc-paths.txt
 Code:        xpc_paths.m (one binary, one mode per XPC path), xpc_spy.c (hook)
 
 Each mode makes one XPC round trip and checks the reply came back. The hook
-hits of the "idle" mode (Foundation loaded, nothing sent) are subtracted, since
-Foundation does one getpwuid of its own at startup.
+hits of the "idle" mode (Foundation loaded, nothing sent) are subtracted:
+something at startup does one getpwuid when the process is NOT on a terminal
+(stdin/stdout piped, as in the script). Under a pty, idle shows 0 hits - which
+is also why idle is 0 in the lldb column.
 
 macOS 26.7.3 (25G342), 2026-12-04:
 
-  mode              path                                  round trip  new hits
-  pipe              getpwnam(root) via libinfo            ok          1 (getpwnam)
-  connection        xpc_connection -> cfprefsd            ok          0
-  connection-anon   xpc_connection, anonymous listener    ok          0
-  nsxpc-anon        NSXPCConnection, anonymous listener   ok          0
-  cfprefs           CFPreferencesCopyAppValue             ok          0
+  mode              path                                  round trip  hook  lldb
+  pipe              getpwnam(root) via libinfo            ok          1     1
+  connection        xpc_connection -> cfprefsd            ok          0     0
+  connection-anon   xpc_connection, anonymous listener    ok          0     0
+  nsxpc-anon        NSXPCConnection, anonymous listener   ok          0     0
+  cfprefs           CFPreferencesCopyAppValue             ok          0     1
+
+  hook = new hits of the interpose hook; lldb = breakpoint hits on
+  xpc_pipe_routine (./xpc_paths.sh --lldb, run in a real terminal).
 
 What it shows: the interpose hook sees calls that reach xpc_pipe_routine from
 OUTSIDE libxpc - libinfo's user and group lookups to opendirectoryd. It does
 not see xpc_connection, NSXPCConnection or CFPreferences traffic. Most app XPC
 uses those, so "o XPC que passa por esse funil" is the honest wording.
 
-What it does NOT show: whether xpc_connection calls xpc_pipe_routine inside
-libxpc. Interposing cannot see calls inside one image, so 0 hits means "not
-through the interposable pipe", not "never calls it". ./xpc_paths.sh --lldb adds
-a column with a breakpoint count, which does see calls inside libxpc. It has to
-run in a real terminal: with Developer Mode off, lldb's process launch waits on
-an authorization prompt. Not yet run - fill in the column and this paragraph
-when it is.
+The breakpoint column settles the inside-libxpc question. Interposing only
+sees calls that cross an image boundary; a breakpoint sees every call.
+
+  - xpc_connection and NSXPCConnection: 0 with the breakpoint too. They never
+    call xpc_pipe_routine at all - not even inside libxpc.
+  - CFPreferences: the breakpoint fires once, the hook stays at 0 - also under
+    a pty, where the startup getpwuid does not happen, so it is not that one.
+    A call to xpc_pipe_routine the interposer cannot see: most likely from
+    inside libxpc itself. That is the image-boundary limit, live.
+    results/xpc-paths-lldb.txt (written by --lldb) names the caller; re-run
+    --lldb and confirm before saying "from inside libxpc" on stage.
+
+--lldb has to run in a real terminal: with Developer Mode off, lldb's process
+launch waits on an authorization prompt.
 
 If the question comes on stage ("does this see all XPC?"): no. The backup slide
 "o funil não é todo XPC" has the table.
