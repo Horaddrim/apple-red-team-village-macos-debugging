@@ -37,7 +37,9 @@ AT A GLANCE - the demos and what each one proves
   THE FOUR POINTS THE TALK MAKES
 
   1. debugger nao e magia: e um task port, uma trap, e uma mensagem Mach.
-  2. quem decide nao e o SIP nem o root - e um bit no csflags, escrito no exec().
+  2. com SIP ligado, nem root muda nada - quem decide e um bit no csflags,
+     escrito no exec(). o bit CSR_ALLOW_TASK_FOR_PID do SIP e o portao do
+     root e do lldb da Apple - nunca o da nossa ferramenta.
   3. flavor menor nao ajuda: control, read e inspect falham igual. entitlement
      e que separa vmmap da nossa tool.
   4. ptrace e uma escolha, nao um requisito - e e ela que acende o P_TRACED que

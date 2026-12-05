@@ -2,7 +2,7 @@
 #define PROC_FLAGS_H
 
 /*
- * P_* process flags, as printed by arthas() out of kinfo_proc.kp_proc.p_flag.
+ * P_* process flags, as printed by detect_debugger() out of kinfo_proc.kp_proc.p_flag.
  *
  * These are NOT the CS_* code signing flags in flags.h - different word,
  * different owner. p_flag is BSD process state; csflags is what AMFI wrote at

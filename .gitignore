@@ -3,11 +3,16 @@
 /interpose.dylib
 /hddb
 /csflags
+/tfp
+/xpc_spy.dylib
+/xpc_probe
+/xpc_paths
 
 *.dSYM/
 
 .DS_Store
 
-/mach_exc.h
-/mach_excServer.c
-/mach_excUser.c
+/gen/
+/mach_exc*
+
+/tools/

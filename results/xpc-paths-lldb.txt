@@ -1,0 +1,28 @@
+== idle
+
+== pipe
+  * frame #0: 0x... libxpc.dylib`xpc_pipe_routine
+    frame #1: 0x... libsystem_info.dylib`_od_rpc_call + 148
+    frame #2: 0x... libsystem_info.dylib`_ds_item + 80
+    frame #3: 0x... libsystem_info.dylib`ds_user_byname + 172
+    frame #4: 0x... libsystem_info.dylib`search_item_bynumber + 96
+    frame #5: 0x... libsystem_info.dylib`getpwnam + 56
+    frame #6: 0x... xpc_paths`run_pipe at xpc_paths.m:42:12
+    frame #7: 0x... xpc_paths`main(argc=2, argv=0x...) at xpc_paths.m:139:13
+
+== connection
+
+== connection-anon
+
+== nsxpc-anon
+
+== cfprefs
+  * frame #0: 0x... libxpc.dylib`xpc_pipe_routine
+    frame #1: 0x... libsystem_info.dylib`_od_rpc_call + 148
+    frame #2: 0x... libsystem_info.dylib`_ds_item + 80
+    frame #3: 0x... libsystem_info.dylib`ds_user_byuid + 172
+    frame #4: 0x... libsystem_info.dylib`search_item_bynumber + 96
+    frame #5: 0x... libsystem_info.dylib`getpwuid + 272
+    frame #6: 0x... CoreFoundation`_CFCopyHomeDirURLForUser + 392
+    frame #7: 0x... CoreFoundation`__96-[_CFXPreferences(SourceAdditions) withSourceForIdentifier:user:byHost:container:cloud:perform:]_block_invoke.213 + 324
+

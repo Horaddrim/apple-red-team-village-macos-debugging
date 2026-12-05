@@ -1,0 +1,21 @@
+date       2026-12-04T14:35:01-0300
+macOS      26.7.3 (25G342)
+kernel     25.6.0
+csrutil    enabled.
+boot-args  
+run        SIP on, caller root, targets owned by the invoking user
+           dyld test runs as the caller; lldb attaches as the caller
+
+caller  uid 0
+SIP     active config  0x00000000  nothing relaxed
+SIP     CSR_ALLOW_TASK_FOR_PID  enforced (EPERM)
+
+pid     process           csflags     platform  runtime  gta   control   read    inspect  name
+69760   target            0x22000205  -         -        yes   ok       ok     ok      ok
+69766   target-hardened   0x22011311  -         yes      -     kr=5     EPERM  EPERM   ok
+69772   sleep             0x26011b11  yes       yes      -     kr=5     EPERM  EPERM   ok
+1       launchd           0x26015b11  yes       yes      -     kr=5     EPERM  EPERM   ok
+
+behaviour                target           target-hardened
+DYLD_INSERT hook         fired           blocked         
+lldb attach              attached        refused         

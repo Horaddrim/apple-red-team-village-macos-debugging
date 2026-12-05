@@ -1161,8 +1161,12 @@ at Darwin 9. But "SIP = El Capitan" is only half the story:
 SIP's code shipped in Yosemite (Darwin 14) but was turned off unless you booted
 with rootless=1. El Capitan (Darwin 15) is where it is on by default.
 
-And the very first csr.h already has CSR_ALLOW_TASK_FOR_PID (1 << 2). SIP has
-been about task_for_pid from day one. That is worth one sentence on stage.
+And the very first csr.h already has CSR_ALLOW_TASK_FOR_PID (1 << 2). Measured
+on 2026-12-04 (section 24): that bit alone gives root every task port and lets
+Apple's entitled lldb into a hardened target as a normal user; it never helps an
+unentitled tool. The stage sentence is "the first csr.h already had the bit, and
+it is the gate for root and for Apple's lldb", not "SIP was about task_for_pid
+from day one".
 
 BIG SUR DID NOT DROP THE TRAP
 -----------------------------
@@ -1194,3 +1198,165 @@ STILL NOT VERIFIED
 Slide fixed: the range is now split into Darwin 9 -> 14 (taskgated) and
 Darwin 15 -> 19 (SIP on by default, CSR_ALLOW_TASK_FOR_PID). The Big Sur line
 now says the new syscalls sit next to the -45 trap.
+
+
+--------------------------------------------------------------------------------
+23. HISTORY CHECK, PART 2 - THE TIMELINE SLIDE, STATION BY STATION
+--------------------------------------------------------------------------------
+
+The "de onde veio esse portão" slide replaced "por baixo dos panos". Every
+station was checked against an xnu release tag on 2026-12-04. This resolves the
+"still not verified" list at the end of section 22.
+
+    xnu-792          10.4   Tiger
+    xnu-4570.1.46    10.13  High Sierra
+    xnu-4903.221.2   10.14  Mojave
+    xnu-8019.41.5    12     Monterey
+    xnu-8792.41.9    13     Ventura
+
+TIGER (Darwin 8) - THE ONLY GATE IS uid
+---------------------------------------
+xnu-792 bsd/vm/vm_unix.c, task_for_pid(): allowed if the caller has the same
+uid AND ruid as the target, or is root (suser). Nothing else.
+
+LEOPARD (Darwin 9) - taskgated, CONFIRMED
+-----------------------------------------
+xnu-1228 bsd/vm/vm_unix.c, task_for_pid(), in order:
+
+    task_for_pid_posix_check(p)                 new in Leopard
+    if not root and the target has a task access port:
+        check_task_access(tfpport, ...)         "Call up to the task access server"
+    mac_proc_check_get_task(cred, p)            MAC hook, CONFIG_MACF
+
+The string "taskgated" is not in xnu-1228. Later xnu (by 6153) names the same
+upcall __KERNEL_WAITING_ON_TASKGATED_CHECK_ACCESS_UPCALL__, which is what
+identifies the task access server as taskgated. mac_proc_check_get_task is the
+same hook the mechanism slide shows today: it has been there since Leopard.
+
+task_for_pid-allow is still unverified. taskgated checked it in userspace, and
+the string is nowhere in xnu.
+
+MOJAVE (Darwin 18) - HARDENED RUNTIME
+-------------------------------------
+osfmk/kern/cs_blobs.h:
+    xnu-4570.1.46    no CS_RUNTIME
+    xnu-4903.221.2   #define CS_RUNTIME 0x00010000  /* Apply hardened runtime policies */
+
+The old history slide never mentioned this, but the whole talk turns on it.
+
+BIG SUR (Darwin 20) - FLAVORS
+-----------------------------
+osfmk/mach/mach_types.h:
+    xnu-6153.11.26   no TASK_FLAVOR_*
+    xnu-7195         TASK_FLAVOR_CONTROL READ INSPECT NAME
+
+Same release as syscalls 538/539 (section 22).
+
+MONTEREY (Darwin 21) - ONLY .control HOLDS
+------------------------------------------
+The old slide credited Monterey with .control, .read, .name.safe and
+.token.read. The enforcement lives in AMFI, which is closed source, so the only
+open-source evidence is xnu's own test entitlements,
+tests/task_for_pid_entitlement.plist:
+
+    xnu-7195   com.apple.system-task-ports
+    xnu-8019   com.apple.system-task-ports, .system-task-ports.control
+    xnu-8792   same as 8019
+
+bsd/kern/kern_proc.c checks "com.apple.system-task-ports.name.safe" on main,
+but not at 7195, 8019 or 8792. So .name.safe is later than Ventura, and
+.read / .token.read have no date here. .read is on vmmap today (section 9,
+measured).
+
+The timeline shows only ".control" at Monterey, and the slide's notes list the
+rest as undated.
+
+
+--------------------------------------------------------------------------------
+24. SIP AND task_for_pid - SEE sip_research.md
+--------------------------------------------------------------------------------
+
+The timeline's "SIP was about task_for_pid from day one" seemed to contradict
+the SIP slide's "SIP is not the gate". Source alone cannot settle it. In xnu,
+CSR_ALLOW_TASK_FOR_PID is only checked in host_set_special_port, so its
+task_for_pid effect is in closed-source AMFI.
+
+sip_research.md has the source findings, what csrutil offers on this macOS, the
+tfp + sip_matrix.sh experiment (runs A-D: SIP on/off x user/root), and every
+check command as a reusable block. Results land in results/.
+
+Results 2026-12-04, macOS 26.7.3: for the user, SIP off changes nothing in
+the task-port table. For root, SIP off is the whole difference: control of
+target-hardened, /bin/sleep and launchd. SIP off also drops CS_ENFORCEMENT,
+CS_KILL, CS_HARD and CS_FORCED_LV at exec, which is why the dyld hook and lldb
+get into target-hardened.
+
+E/F, csrutil enable --without debug: config 0x4, CSR_ALLOW_TASK_FOR_PID alone.
+That one bit gives root every task port (= D) and lets lldb into
+target-hardened even as the user (= C). csflags stay as in A and the dyld hook
+stays blocked, so the exec-time loosening comes from another switch.
+
+
+--------------------------------------------------------------------------------
+25. WHAT THE xpc_pipe_routine HOOK SEES - AND WHAT IT DOES NOT
+--------------------------------------------------------------------------------
+
+The opening clip (xpc-spy) interposes xpc_pipe_routine and prints every request
+and reply that passes through it. The first version of that slide said "todo
+XPC do processo". That was wrong, and this is the experiment that shows it.
+
+Reproduce:   ./build.sh && ./xpc_paths.sh          (hook column)
+             ./xpc_paths.sh --lldb                 (+ breakpoint column; real
+                                                    terminal, see below)
+Result:      results/xpc-paths.txt, results/xpc-paths-lldb.txt (callers)
+Code:        src/xpc_paths.m (one mode per XPC path), src/xpc_spy.c (hook)
+
+Each mode makes one XPC round trip and checks the reply came back.
+
+macOS 26.7.3 (25G342), 2026-12-04:
+
+  mode              path                                 round trip  hook  lldb  what reached it
+  idle              Foundation loaded, nothing sent      -           0     0     -
+  pipe              getpwnam(root) via libinfo           ok          1     1     getpwnam
+  connection        xpc_connection -> cfprefsd           ok          0     0     -
+  connection-anon   xpc_connection, anonymous listener   ok          0     0     -
+  nsxpc-anon        NSXPCConnection, anonymous listener  ok          0     0     -
+  cfprefs           CFPreferencesCopyAppValue            ok          1     1     getpwuid
+
+The hook and the breakpoint agree on every row. What reaches xpc_pipe_routine
+is libinfo's user lookups (getpwnam, getpwuid -> opendirectoryd) and nothing
+else. xpc_connection and NSXPCConnection never call it - the breakpoint shows
+not even from inside libxpc. The cfprefs row is NOT the preference traffic: it
+is a getpwuid from CoreFoundation's _CFCopyHomeDirURLForUser (CF finding the
+home directory). The preference value itself goes to cfprefsd over
+xpc_connection, which the hook never sees.
+
+So "o XPC que passa por esse funil" is the honest wording: one funnel, used by
+libinfo, not the process's XPC in general.
+
+THE TRAP THAT FOOLED THE FIRST WRITE-UP (commit 2a37abd, corrected after)
+
+When CoreFoundation loads, __CFInitialize -> _CFStringGetUserDefaultEncoding
+may call getpwuid_r for the current uid. It skips that if the environment has
+__CF_USER_TEXT_ENCODING with a matching uid; if the variable is missing or names
+another uid (the shell this was first run from had uid 0 in it), CF does the
+lookup. That call then fills libinfo's cache, so CFPreferences' later getpwuid
+is answered from the cache and never reaches the hook.
+
+The first version of xpc_paths.sh subtracted an "idle" baseline run instead,
+which hid the cfprefs hit; the breakpoint run, in a terminal with a matching
+variable, saw it, and the two looked like "a call the hook cannot see, from
+inside libxpc". The backtraces (results/xpc-paths-lldb.txt and a scratch spy
+printing backtrace()) showed both calls come from libsystem_info - an image
+boundary the hook does see. xpc_paths.sh now pins __CF_USER_TEXT_ENCODING to
+the current uid, so every run starts from the same state and needs no
+baseline. Three runs, identical tables.
+
+Lesson for the Q&A: when the hook and the breakpoint disagree, look for a cache
+before claiming the interposer is blind.
+
+--lldb has to run in a real terminal: with Developer Mode off, lldb's process
+launch waits on an authorization prompt.
+
+If the question comes on stage ("does this see all XPC?"): no. The backup slide
+"o funil não é todo XPC" has the table.
